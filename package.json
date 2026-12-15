@@ -1,0 +1,15 @@
+{
+  "name": "canchatag",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Etiquetado de video para análisis de fútbol",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "release": "node scripts/release.mjs",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

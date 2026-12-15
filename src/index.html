@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CanchaTag — Análisis de video de fútbol</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Cancha<span>Tag</span></div>
+  <input id="projectName" class="project-name" value="Partido sin nombre" aria-label="Nombre del partido" title="Nombre del partido">
+  <div class="top-actions">
+    <button class="btn btn-update hidden" id="updateBtn" type="button"></button>
+    <button class="btn btn-primary" id="openVideoBtn" title="También puedes arrastrar el video a la ventana">Abrir video</button>
+    <input type="file" id="videoInput" accept="video/*" hidden>
+    <button class="btn" id="editPanelBtn">Editar panel</button>
+    <button class="btn" id="saveProjectBtn" title="Descarga el análisis como archivo .json">Guardar proyecto</button>
+    <label class="btn" title="Abre un análisis guardado (.json)">Abrir proyecto<input type="file" id="projectInput" accept=".json,application/json" hidden></label>
+    <button class="btn" id="exportCsvBtn" title="Tabla para Excel">Exportar CSV</button>
+    <button class="btn" id="newProjectBtn" title="Partido nuevo con el mismo panel">Nuevo partido</button>
+    <button class="btn" id="helpBtn" title="Atajos de teclado">?</button>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="video-col">
+    <div class="video-wrap" id="videoWrap">
+      <video id="video" preload="metadata" playsinline></video>
+      <canvas id="drawCanvas"></canvas>
+      <div class="draw-hint hidden" id="drawHint"></div>
+      <div class="freeze-hud hidden" id="freezeHud" aria-live="polite">
+        <span>❄ Pausa táctica</span>
+        <div class="freeze-bar"><i id="freezeFill"></i></div>
+      </div>
+      <div class="video-empty" id="videoEmpty">
+        <div>
+          <strong>Abre un video del partido para empezar</strong><br>
+          <small id="videoHint">MP4 (H.264) es el formato más compatible. También puedes arrastrarlo aquí.</small><br>
+          <button class="btn btn-primary hidden reconnect" id="reconnectBtn" type="button">↻ Reconectar último video</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="ctrl-group">
+        <button class="ctl" id="back5" title="Atrás 5 s (←)">⏪ 5s</button>
+        <button class="ctl" id="frameBack" title="Cuadro anterior (Shift + ←)">◀︎|</button>
+        <button class="ctl ctl-play" id="playBtn" title="Reproducir / pausa (Espacio · K pausa)">▶</button>
+        <button class="ctl" id="frameFwd" title="Cuadro siguiente (Shift + →)">|▶︎</button>
+        <button class="ctl" id="fwd5" title="Adelante 5 s (→)">5s ⏩</button>
+        <span class="time" id="timeDisplay">00:00 / 00:00</span>
+        <span class="shuttle" id="shuttleInd"></span>
+        <select id="speedSelect" class="ctl" title="Velocidad (J / L para cambiarla con el teclado)">
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.5">1.5×</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+        </select>
+      </div>
+      <div class="ctrl-group draw-tools">
+        <span class="muted">Dibujar:</span>
+        <button class="ctl tool" data-tool="pen" title="Lápiz">✏️</button>
+        <button class="ctl tool" data-tool="arrow" title="Flecha">➚</button>
+        <button class="ctl tool" data-tool="curve" title="Flecha curva (pase con efecto, desmarque)">⤻</button>
+        <button class="ctl tool" data-tool="line" title="Línea">／</button>
+        <button class="ctl tool" data-tool="chain" title="Línea conectada (línea defensiva, puntos unidos)">•–•</button>
+        <button class="ctl tool" data-tool="circle" title="Círculo">◯</button>
+        <button class="ctl tool" data-tool="spotlight" title="Foco sobre una jugadora">🔦</button>
+        <button class="ctl tool" data-tool="zone" title="Zona (rectángulo)">▭</button>
+        <input type="color" id="drawColor" value="#ffe14d" title="Color">
+        <button class="ctl" id="undoDraw" title="Deshacer trazo">↶</button>
+        <button class="ctl" id="clearDraw" title="Borrar el dibujo de este instante">Limpiar</button>
+        <label class="tele-dur" title="Segundos que se congela el video al llegar a este dibujo">
+          ❄<input type="number" id="teleDur" min="0.5" max="60" step="0.5" value="3">s
+        </label>
+        <button class="ctl" id="freezeToggle" title="Pausa automática al pasar por un dibujo (Freeze Frame)">Auto-pausa</button>
+        <span class="muted small" id="teleInfo"></span>
+      </div>
+    </div>
+
+    <div class="play-status hidden" id="playStatus">
+      <span id="playStatusText"></span>
+      <button class="ctl" id="prevClip" title="Clip anterior">⏮</button>
+      <button class="ctl" id="nextClip" title="Clip siguiente">⏭</button>
+      <button class="ctl" id="stopClips">Detener</button>
+    </div>
+
+    <div class="timeline-wrap" id="timelineWrap">
+      <canvas id="timeline"></canvas>
+    </div>
+  </section>
+
+  <aside class="side-col">
+    <div class="panel">
+      <h2>Eventos <small class="muted">clic o tecla</small></h2>
+      <div id="categoryButtons" class="cat-grid"></div>
+      <h2>Descriptores <small class="muted" id="descTarget"></small></h2>
+      <div id="descriptorButtons"></div>
+
+      <h2 class="loc-title">Ubicación <small class="muted">clic = punto · arrastrar = pase / tiro</small></h2>
+      <div class="mini-pitch-wrap">
+        <svg id="miniPitch" viewBox="-2 -2 109 72" aria-label="Mini-cancha para ubicar el evento seleccionado"></svg>
+      </div>
+      <div class="loc-row">
+        <span class="muted small">Ataque →</span>
+        <label class="small check" title="Al ubicar el evento, marca la zona y el carril si existen en el panel">
+          <input type="checkbox" id="autoZone"> Autocompletar zona y carril
+        </label>
+        <button class="btn btn-sm" id="clearLoc" type="button" title="Quitar la ubicación del evento">Quitar</button>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="list">Lista de eventos</button>
+      <button class="tab" data-tab="matrix">Matriz</button>
+      <button class="tab" data-tab="map">Mapa</button>
+    </div>
+
+    <div class="tab-body" id="tab-list">
+      <div class="filters">
+        <select id="filterAdd" title="Añade condiciones al filtro"></select>
+        <button class="btn" id="filterMode" title="Cómo se combinan las condiciones"></button>
+        <button class="btn" id="clearFilters" title="Quitar filtros">✕</button>
+      </div>
+      <div class="filter-chips" id="filterChips"></div>
+      <div class="list-head">
+        <span class="muted" id="eventCount"></span>
+        <button class="btn btn-primary" id="playFilteredBtn">▶ Ver clips filtrados</button>
+      </div>
+      <ul id="eventList" class="event-list"></ul>
+    </div>
+
+    <div class="tab-body hidden" id="tab-matrix">
+      <p class="muted small">Cada celda cuenta los eventos. Haz clic en un número para ver esos clips.</p>
+      <div id="matrix" class="matrix-wrap"></div>
+    </div>
+
+    <div class="tab-body hidden" id="tab-map">
+      <div class="map-controls">
+        <div class="seg" id="mapMode">
+          <button type="button" data-mode="points">Puntos / flechas</button>
+          <button type="button" data-mode="heat">Mapa de calor</button>
+        </div>
+        <select id="mapSource" title="Qué punto usar en el mapa de calor">
+          <option value="origin">Origen</option>
+          <option value="dest">Destino</option>
+        </select>
+      </div>
+      <svg id="bigPitch" viewBox="-2 -2 109 72" aria-label="Mapa de los eventos filtrados"></svg>
+      <p class="muted small" id="mapInfo"></p>
+      <div class="map-legend" id="mapLegend"></div>
+    </div>
+  </aside>
+</main>
+
+<dialog id="panelDialog" class="dialog">
+  <form method="dialog" class="dialog-inner" id="panelForm">
+    <h2>Editar panel de etiquetado</h2>
+    <p class="muted small">
+      <b>Eventos</b>: lo que pasa en el partido. "Antes" y "después" son los segundos que se guardan alrededor del clic.
+      En modo <b>duración</b> pulsas una vez al empezar y otra al terminar.<br>
+      <b>Descriptores</b>: detalles que se añaden al evento seleccionado (zona, jugadora, resultado…).
+      Las teclas deben ser una letra o número y no repetirse. <b>J, K y L</b> están reservadas para la reproducción.
+    </p>
+    <h3>Eventos</h3>
+    <div class="table-scroll">
+      <table class="edit-table">
+        <thead><tr><th>Nombre</th><th>Color</th><th>Tecla</th><th>Antes (s)</th><th>Después (s)</th><th>Modo</th><th></th></tr></thead>
+        <tbody id="catRows"></tbody>
+      </table>
+    </div>
+    <button type="button" class="btn" id="addCat">+ Añadir evento</button>
+
+    <h3>Descriptores</h3>
+    <div class="table-scroll">
+      <table class="edit-table">
+        <thead><tr><th>Grupo</th><th>Nombre</th><th>Tecla</th><th></th></tr></thead>
+        <tbody id="descRows"></tbody>
+      </table>
+    </div>
+    <button type="button" class="btn" id="addDesc">+ Añadir descriptor</button>
+
+    <p class="form-error" id="panelError"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="resetPanel">Restablecer plantilla de fútbol</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="exportPanel" title="Guarda solo el panel para reutilizarlo">Exportar panel</button>
+      <label class="btn">Importar panel<input type="file" id="importPanel" accept=".json,application/json" hidden></label>
+      <button value="cancel" class="btn">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="savePanel">Guardar panel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="helpDialog" class="dialog">
+  <form method="dialog" class="dialog-inner">
+    <h2>Cómo se usa</h2>
+    <ol class="help-steps">
+      <li>Abre el video del partido (o arrástralo a la ventana).</li>
+      <li>Reprodúcelo y pulsa un <b>evento</b> (o su tecla) cuando ocurra la jugada.</li>
+      <li>Con el evento seleccionado, pulsa los <b>descriptores</b> y marca en la <b>mini-cancha</b> dónde pasó: clic para un punto, arrastrar para un pase o tiro.</li>
+      <li>Pausa y <b>dibuja</b>: cada dibujo queda anclado a ese instante. Al reproducir, el video se congela unos segundos para mostrarlo.</li>
+      <li>Filtra la lista, mira la <b>matriz</b> y el <b>mapa</b>, y pulsa <b>Ver clips filtrados</b> para la secuencia de jugadas.</li>
+      <li>Usa <b>Guardar proyecto</b> para tener un respaldo, y <b>Exportar CSV</b> para Excel.</li>
+    </ol>
+    <h3>Atajos de teclado</h3>
+    <table class="keys">
+      <tr><td><kbd>Espacio</kbd></td><td>Reproducir / pausa</td></tr>
+      <tr><td><kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></td><td>Atrás (repite para ir más rápido) · Pausa · Adelante (1× → 1.5× → 2× → 4×)</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Atrás / adelante 5 segundos</td></tr>
+      <tr><td><kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd></td><td>Cuadro por cuadro</td></tr>
+      <tr><td>Letras y números</td><td>Eventos y descriptores (se ven en cada botón)</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>Terminar la línea conectada o fijar la flecha curva</td></tr>
+      <tr><td><kbd>Supr</kbd></td><td>Borrar el evento seleccionado (o el dibujo, si estás dibujando)</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Cancelar el trazo / salir del modo dibujo</td></tr>
+    </table>
+    <p class="muted small">Tu análisis se guarda automáticamente en este navegador. El video no se copia: en Chrome y Edge, la próxima vez aparece el botón <b>Reconectar último video</b>; en otros navegadores, vuelve a abrir el mismo archivo.</p>
+    <div class="dialog-actions"><span class="muted small" id="appVersion"></span><span class="spacer"></span><button class="btn btn-primary">Entendido</button></div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
