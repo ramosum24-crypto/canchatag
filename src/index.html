@@ -14,6 +14,8 @@
     <button class="btn btn-update hidden" id="updateBtn" type="button"></button>
     <button class="btn btn-primary" id="openVideoBtn" title="También puedes arrastrar el video a la ventana">Abrir video</button>
     <input type="file" id="videoInput" accept="video/*" hidden>
+    <button class="btn" id="trackBtn" title="Abre una carpeta de pitch-replay (match.json + frames.parquet) o los CSV de Metrica">Tracking</button>
+    <input type="file" id="trackInput" webkitdirectory multiple hidden>
     <button class="btn" id="editPanelBtn">Editar panel</button>
     <button class="btn" id="saveProjectBtn" title="Descarga el análisis como archivo .json">Guardar proyecto</button>
     <label class="btn" title="Abre un análisis guardado (.json)">Abrir proyecto<input type="file" id="projectInput" accept=".json,application/json" hidden></label>
@@ -88,6 +90,37 @@
       <button class="ctl" id="stopClips">Detener</button>
     </div>
 
+    <section class="track-panel hidden" id="trackPanel" aria-label="Tracking">
+      <div class="track-head">
+        <strong>Tracking</strong> <span class="muted small" id="trackLabel"></span>
+        <span class="spacer"></span>
+        <label class="small check">Nuestro equipo <select id="trackTeam"></select></label>
+        <label class="small check" title="Si la dirección de ataque sale al revés"><input type="checkbox" id="trackFlip"> Invertir dirección</label>
+        <button class="btn btn-sm" id="trackClose" title="Cerrar el tracking">✕</button>
+      </div>
+      <div class="track-head" id="trackSyncRow">
+        <span class="small muted">Sincronía:</span>
+        <button class="btn btn-sm" id="trackKickoff" title="Pausa el video justo en el saque inicial y pulsa aquí">⚽ El saque inicial es ahora</button>
+        <label class="small check" title="Segundo del video en el que empieza el tracking">Desfase <input type="number" id="trackOffset" step="0.04"> s</label>
+        <span id="trackNudge" class="nudge"><button class="btn btn-sm" data-d="-1">−1 s</button><button class="btn btn-sm" data-d="-0.04">−1 fot.</button><button class="btn btn-sm" data-d="0.04">+1 fot.</button><button class="btn btn-sm" data-d="1">+1 s</button></span>
+      </div>
+      <input type="range" id="trackScrub" class="hidden" min="0" step="0.04" value="0" title="Sin video: recorre el tracking">
+      <div class="track-body">
+        <canvas id="trackCanvas" title="Clic en una jugadora para ver su velocidad y distancia"></canvas>
+        <div class="track-side">
+          <div class="track-opts">
+            <label class="small check"><input type="checkbox" id="trackShape"> Forma</label>
+            <label class="small check"><input type="checkbox" id="trackLine"> Línea def.</label>
+            <label class="small check"><input type="checkbox" id="trackControl"> Espacios</label>
+            <label class="small check"><input type="checkbox" id="trackTrails"> Estelas</label>
+            <select id="trackLabels" title="Etiquetas"><option value="num">Dorsal</option><option value="speed">km/h</option><option value="off">Sin etiqueta</option></select>
+          </div>
+          <label class="small check auto" title="Al etiquetar un evento, toma la posición del balón y la jugadora más cercana"><input type="checkbox" id="trackAutoLoc"> Ubicar eventos con el balón</label>
+          <div id="trackStats"></div>
+        </div>
+      </div>
+    </section>
+
     <div class="timeline-wrap" id="timelineWrap">
       <canvas id="timeline"></canvas>
     </div>
@@ -109,6 +142,7 @@
         <label class="small check" title="Al ubicar el evento, marca la zona y el carril si existen en el panel">
           <input type="checkbox" id="autoZone"> Autocompletar zona y carril
         </label>
+        <button class="btn btn-sm hidden" id="locFromTrack" type="button" title="Ubica el evento con la posición del balón en el tracking">⚽ Del tracking</button>
         <button class="btn btn-sm" id="clearLoc" type="button" title="Quitar la ubicación del evento">Quitar</button>
       </div>
     </div>
@@ -225,5 +259,7 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="app.js"></script>
+<script src="vendor/hyparquet.js"></script>
+<script src="tracking.js"></script>
 </body>
 </html>

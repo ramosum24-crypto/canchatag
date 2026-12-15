@@ -137,6 +137,7 @@ function newProject(panel = defaultPanel()) {
     descriptors: panel.descriptors,
     events: [],
     telestrations: [],
+    tracking: null,
   };
 }
 
@@ -220,6 +221,19 @@ function normalizeProject(p) {
     descriptors,
     events,
     telestrations,
+    tracking: normalizeTrackingRef(p.tracking),
+  };
+}
+
+/** Referencia al tracking del partido (los datos no se guardan: se vuelven a abrir). */
+function normalizeTrackingRef(t) {
+  if (!t || typeof t !== 'object' || !t.key) return null;
+  return {
+    key: String(t.key),
+    label: String(t.label || ''),
+    offset: num(t.offset, 0),
+    team: t.team === 'away' ? 'away' : 'home',
+    flip: !!t.flip,
   };
 }
 
@@ -348,6 +362,7 @@ function tagCategory(catId) {
   }
 
   const ev = { id: uid(), catId: c.id, t, start, end, descriptors: [], note: '', loc: null };
+  if (typeof trackingAutoTag === 'function') trackingAutoTag(ev);
   state.project.events.push(ev);
   state.project.events.sort((a, b) => a.start - b.start);
   state.selectedId = ev.id;
@@ -2038,6 +2053,10 @@ window.addEventListener('dragover', (e) => {
 window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dropping'); });
 window.addEventListener('drop', (e) => {
   document.body.classList.remove('dropping');
+  if (e.dataTransfer && !$('dialog[open]') && typeof trackingHandleDrop === 'function' && trackingHandleDrop(e.dataTransfer)) {
+    e.preventDefault();
+    return;
+  }
   const file = e.dataTransfer?.files?.[0];
   if (!file) return;
   e.preventDefault();

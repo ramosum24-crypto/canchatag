@@ -537,3 +537,39 @@ body.dropping::after {
 /* ---------- Programa de escritorio ---------- */
 .btn-update { background: #1a7f37; border-color: #3fb950; color: #fff; font-weight: 600; }
 .btn-update:hover { filter: brightness(1.1); border-color: #3fb950; }
+
+/* ---------- Tracking (pitch-replay / Metrica) ---------- */
+.track-panel {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.track-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.track-head select, .track-opts select, .track-head input[type="number"] {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 5px;
+  font: inherit;
+  font-size: 12px;
+}
+.track-head input[type="number"] { width: 72px; }
+.nudge { display: inline-flex; gap: 2px; }
+#trackScrub { width: 100%; }
+.track-body { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 10px; align-items: start; }
+#trackCanvas { display: block; width: 100%; border-radius: 6px; cursor: pointer; }
+.track-side { display: flex; flex-direction: column; gap: 6px; }
+.track-opts { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.check.auto { color: var(--text); }
+.trk-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.trk-table th, .trk-table td { padding: 3px 4px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.trk-table th:first-child { text-align: left; color: var(--muted); font-weight: 500; }
+.trk-table thead th { color: var(--text); font-weight: 600; }
+.trk-sel { font-size: 12px; padding: 5px 7px; border-radius: 6px; background: #2b2a12; border: 1px solid #ffe14d55; }
+@media (max-width: 1250px) { .track-body { grid-template-columns: 1fr; } }

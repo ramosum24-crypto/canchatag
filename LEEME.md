@@ -67,10 +67,34 @@ La plantilla inicial incluye estos elementos:
 
 El autocompletado de zona y carril reconoce grupos llamados "Zona"/"Tercio" y "Carril"/"Pasillo"/"Banda", con nombres como *Defensiva / Inicio*, *Media / Creación* y *Ofensiva / Finalización*, o *Izquierdo / Central / Derecho*.
 
+## Tracking (posiciones de todas las jugadoras)
+El botón **Tracking** abre datos de posiciones y muestra una cancha 2D debajo del video, sincronizada con él. Acepta:
+- **Una carpeta de [pitch-replay](https://github.com/ramosum24-crypto/pitch-replay)** con `match.json` y `frames.parquet` (y `view.parquet` si existe).
+- **Los dos CSV de tracking de Metrica** (`..._RawTrackingData_Home_Team.csv` y `..._Away_Team.csv`), como los datos abiertos de muestra de Metrica Sports.
+
+También puedes arrastrar la carpeta o los archivos a la ventana.
+
+**Sincronizar:** pausa el video justo en el saque inicial y pulsa **⚽ El saque inicial es ahora**. Afina con −1 s, −1 fot., +1 fot. y +1 s, o escribe el desfase en segundos (el segundo del video donde empieza el tracking). Sin video, usa la barra para recorrer el tracking.
+
+**Qué muestra:**
+- **Forma**: el polígono que encierra a cada equipo (sin la arquera), con su ancho, largo y área.
+- **Línea defensiva**: la jugadora más retrasada, y su altura desde la propia línea de fondo.
+- **Espacios**: qué equipo llega antes a cada metro cuadrado de la cancha.
+- **Estelas** de los últimos 2 s y etiquetas con dorsal o km/h (en naranja los sprints, más de 25 km/h).
+- **Posesión y pases** acumulados hasta ese momento.
+- **Clic en una jugadora**: su velocidad y los metros que lleva recorridos.
+
+Elige en **Nuestro equipo** cuál es el tuyo. Si la dirección de ataque sale al revés, marca **Invertir dirección**.
+
+**Ubicación automática:** con **Ubicar eventos con el balón** activado, cada evento que etiquetas toma la posición del balón en ese instante. Con ella se marcan la zona y el carril y, si el tracking trae dorsales (Metrica), la jugadora más cercana. El botón **⚽ Del tracking**, junto a la mini-cancha, hace lo mismo con el evento seleccionado.
+
+Los cálculos siguen las reglas de pitch-replay: solo cuentan las posiciones observadas y los fotogramas donde la cámara ve la cancha. Posesión y pases son estimaciones por cercanía al balón (2,5 m). El proyecto guarda la sincronía y tu equipo, pero no los datos: al reabrir el partido, vuelve a abrir el tracking.
+
 ## Formato del proyecto (.json, versión 2)
 - `events[].loc`: `{ x, y }` o `{ x, y, x2, y2 }`, de 0 a 100, con el ataque hacia la derecha.
 - `telestrations[]`: `{ id, t, duration, eventId, shapes }`. `t` es el segundo exacto; `eventId` es `null` si es una anotación libre.
 - `id`: identifica el proyecto para reconectar su video.
+- `tracking`: `{ key, label, offset, team, flip }` o `null`. Solo la sincronía y los ajustes, no las posiciones.
 
 ## Límites de esta versión
 - Solo un video por proyecto y una cámara a la vez.
@@ -81,14 +105,17 @@ El autocompletado de zona y carril reconoce grupos llamados "Zona"/"Tercio" y "C
 
 ## Archivos
 - `src/index.html`, `src/styles.css`, `src/app.js`: la aplicación (interfaz, diseño y lógica).
+- `src/tracking.js`: tracking, cancha 2D y estadísticas (adaptadas de pitch-replay, MIT).
+- `src/vendor/hyparquet.js`: lector de archivos `.parquet` (hyparquet, MIT).
 - `src-tauri/`: el programa de escritorio (Tauri): configuración, icono y actualizador.
 - `scripts/release.mjs`: publica una versión nueva.
 
 ## Para desarrollar y publicar versiones
-Necesitas Node.js, Rust y Visual Studio Build Tools con el Windows SDK (ya instalados en esta computadora).
+Necesitas Node.js, Rust y Visual Studio Build Tools con el Windows SDK (ya instalados en esta computadora). Usa **PowerShell**, no Git Bash: en Git Bash el comando `link` de Git tapa al enlazador de Visual Studio. Los scripts cargan solos el entorno de compilación con `scripts/msvc-env.ps1`.
 
 ```powershell
 npm install
+. .\scripts\msvc-env.ps1
 npm run dev
 ```
 Abre el programa en modo desarrollo; los cambios en `src/` se ven al recargar (Ctrl+R).
