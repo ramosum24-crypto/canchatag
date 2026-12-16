@@ -21,26 +21,55 @@
     <button class="btn btn-update hidden" id="updateBtn" type="button"></button>
     <button class="btn btn-primary" id="openVideoBtn" title="También puedes arrastrar el video a la ventana">Abrir video</button>
     <input type="file" id="videoInput" accept="video/*" hidden>
-    <button class="btn" id="trackBtn" title="Abre una carpeta de pitch-replay (match.json + frames.parquet) o los CSV de Metrica">Tracking</button>
     <input type="file" id="trackInput" webkitdirectory multiple hidden>
-    <button class="btn" id="editPanelBtn">Editar panel</button>
-    <button class="btn" id="saveProjectBtn" title="Descarga el análisis como archivo .json">Guardar proyecto</button>
-    <label class="btn" title="Abre un análisis guardado (.json)">Abrir proyecto<input type="file" id="projectInput" accept=".json,application/json" hidden></label>
-    <button class="btn" id="exportCsvBtn" title="Tabla para Excel">Exportar CSV</button>
-    <button class="btn" id="newProjectBtn" title="Partido nuevo con el mismo panel">Nuevo partido</button>
-    <button class="btn" id="helpBtn" title="Atajos de teclado">?</button>
+    <button class="btn" id="projectBtn" type="button" aria-haspopup="menu" title="Guardar, abrir o empezar un partido">Proyecto ▾</button>
+    <input type="file" id="projectInput" accept=".json,application/json" hidden>
+    <button class="btn" id="exchangeBtn" type="button" aria-haspopup="menu" title="CSV para Excel y XML para Hudl Sportscode">Importar / Exportar ▾</button>
+    <input type="file" id="xmlInput" accept=".xml,text/xml,application/xml" hidden>
+    <button class="btn" id="helpBtn" title="Cómo se usa y atajos de teclado">?</button>
   </div>
 </header>
 
-<main class="layout">
-  <section class="video-col">
+<main class="layout" id="layout" data-ws="tag">
+  <!-- Zona fija: el video y su tiempo siempre a la vista -->
+  <section class="video-col" aria-label="Video">
     <div class="video-wrap" id="videoWrap">
       <video id="video" preload="metadata" playsinline></video>
       <canvas id="drawCanvas"></canvas>
       <div class="draw-hint hidden" id="drawHint"></div>
       <div class="freeze-hud hidden" id="freezeHud" aria-live="polite">
-        <span>❄ Pausa táctica</span>
+        <span>❄ Pausa táctica</span><span class="held-txt">· en pausa</span>
         <div class="freeze-bar"><i id="freezeFill"></i></div>
+      </div>
+      <div class="caption hidden" id="caption" aria-live="polite">
+        <div class="cap-tag" id="capTag"></div>
+        <div class="cap-note" id="capNote"></div>
+      </div>
+      <div class="pres-hud hidden" id="presHud">
+        <div class="pres-top">
+          <span class="pres-brand">TROPS<span>IQ</span></span>
+          <span class="pres-title" id="presTitle"></span>
+          <span class="pres-count" id="presCount"></span>
+        </div>
+        <div class="pres-bottom">
+          <div class="pres-dots" id="presDots"></div>
+          <div class="pres-ctl">
+            <button type="button" id="presPrev" title="Clip anterior (←)">⏮</button>
+            <button type="button" id="presPlay" title="Pausar / reanudar (Espacio)">❚❚</button>
+            <button type="button" id="presNext" title="Clip siguiente (→)">⏭</button>
+            <button type="button" id="presExit" title="Salir de la presentación (Esc)">✕ Salir</button>
+          </div>
+        </div>
+      </div>
+      <div class="pres-end hidden" id="presEnd">
+        <div>
+          <div class="pres-end-title">Fin de la playlist</div>
+          <div class="muted" id="presEndInfo"></div>
+          <div class="pres-end-actions">
+            <button type="button" class="btn" id="presRestart">↺ Repetir</button>
+            <button type="button" class="btn btn-primary" id="presBack">← Volver a las playlists</button>
+          </div>
+        </div>
       </div>
       <div class="video-empty" id="videoEmpty">
         <div>
@@ -53,6 +82,17 @@
           <button class="btn btn-primary hidden reconnect" id="reconnectBtn" type="button">↻ Reconectar último video</button>
         </div>
       </div>
+    </div>
+
+    <div class="scrubber disabled" id="scrubber" role="slider" tabindex="0" aria-label="Posición del video" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+      <div class="scrub-lane" id="scrubLane"></div>
+      <div class="scrub-bar">
+        <div class="scrub-buf" id="scrubBuf"></div>
+        <div class="scrub-hover" id="scrubHover"></div>
+        <div class="scrub-fill" id="scrubFill"></div>
+      </div>
+      <div class="scrub-thumb" id="scrubThumb"></div>
+      <div class="scrub-tip hidden" id="scrubTip"></div>
     </div>
 
     <div class="controls">
@@ -101,102 +141,243 @@
       <button class="ctl" id="stopClips">Detener</button>
     </div>
 
-    <section class="track-panel hidden" id="trackPanel" aria-label="Tracking">
-      <div class="track-head">
-        <strong>Tracking</strong> <span class="muted small" id="trackLabel"></span>
-        <span class="spacer"></span>
-        <label class="small check">Nuestro equipo <select id="trackTeam"></select></label>
-        <label class="small check" title="Si la dirección de ataque sale al revés"><input type="checkbox" id="trackFlip"> Invertir dirección</label>
-        <button class="btn btn-sm" id="trackClose" title="Cerrar el tracking">✕</button>
-      </div>
-      <div class="track-head" id="trackSyncRow">
-        <span class="small muted">Sincronía:</span>
-        <button class="btn btn-sm" id="trackKickoff" title="Pausa el video justo en el saque inicial y pulsa aquí">⚽ El saque inicial es ahora</button>
-        <label class="small check" title="Segundo del video en el que empieza el tracking">Desfase <input type="number" id="trackOffset" step="0.04"> s</label>
-        <span id="trackNudge" class="nudge"><button class="btn btn-sm" data-d="-1">−1 s</button><button class="btn btn-sm" data-d="-0.04">−1 fot.</button><button class="btn btn-sm" data-d="0.04">+1 fot.</button><button class="btn btn-sm" data-d="1">+1 s</button></span>
-      </div>
-      <input type="range" id="trackScrub" class="hidden" min="0" step="0.04" value="0" title="Sin video: recorre el tracking">
-      <div class="track-body">
-        <canvas id="trackCanvas" title="Clic en una jugadora para ver su velocidad y distancia"></canvas>
-        <div class="track-side">
-          <div class="track-opts">
-            <label class="small check"><input type="checkbox" id="trackShape"> Forma</label>
-            <label class="small check"><input type="checkbox" id="trackLine"> Línea def.</label>
-            <label class="small check"><input type="checkbox" id="trackControl"> Espacios</label>
-            <label class="small check"><input type="checkbox" id="trackTrails"> Estelas</label>
-            <select id="trackLabels" title="Etiquetas"><option value="num">Dorsal</option><option value="speed">km/h</option><option value="off">Sin etiqueta</option></select>
-          </div>
-          <label class="small check auto" title="Al etiquetar un evento, toma la posición del balón y la jugadora más cercana"><input type="checkbox" id="trackAutoLoc"> Ubicar eventos con el balón</label>
-          <div id="trackStats"></div>
-        </div>
-      </div>
-    </section>
-
     <div class="timeline-wrap" id="timelineWrap">
       <canvas id="timeline"></canvas>
     </div>
   </section>
 
-  <aside class="side-col">
-    <div class="panel">
-      <h2>Eventos <small class="muted">clic o tecla</small></h2>
-      <div id="categoryButtons" class="cat-grid"></div>
-      <h2>Descriptores <small class="muted" id="descTarget"></small></h2>
-      <div id="descriptorButtons"></div>
+  <!-- Zona que cambia: un espacio de trabajo a la vez -->
+  <aside class="side-col workspace" aria-label="Espacio de trabajo">
+    <nav class="ws-nav" role="tablist" aria-label="Espacios de trabajo">
+      <button class="ws-tab active" type="button" role="tab" data-ws="tag" title="Registrar eventos con el panel y revisar la lista">
+        <span class="ws-ico" aria-hidden="true">◉</span><span class="ws-name">Etiquetar</span>
+      </button>
+      <button class="ws-tab" type="button" role="tab" data-ws="track" title="Posiciones de las jugadoras, estructura del equipo y situaciones detectadas">
+        <span class="ws-ico" aria-hidden="true">⌖</span><span class="ws-name">Tracking</span><b class="tab-badge" id="sugBadge" title="Situaciones pendientes de validar"></b>
+      </button>
+      <button class="ws-tab" type="button" role="tab" data-ws="analysis" title="Matriz y mapas de los eventos filtrados">
+        <span class="ws-ico" aria-hidden="true">▦</span><span class="ws-name">Análisis</span>
+      </button>
+      <button class="ws-tab" type="button" role="tab" data-ws="playlist" title="Playlists, presentación y exportación de video">
+        <span class="ws-ico" aria-hidden="true">▤</span><span class="ws-name">Playlists</span><b class="tab-badge" id="plBadge"></b>
+      </button>
+    </nav>
 
-      <h2 class="loc-title">Ubicación <small class="muted">clic = punto · arrastrar = pase / tiro</small></h2>
-      <div class="mini-pitch-wrap">
-        <svg id="miniPitch" viewBox="-2 -2 109 72" aria-label="Mini-cancha para ubicar el evento seleccionado"></svg>
-      </div>
-      <div class="loc-row">
-        <span class="muted small">Ataque →</span>
-        <label class="small check" title="Al ubicar el evento, marca la zona y el carril si existen en el panel">
-          <input type="checkbox" id="autoZone"> Autocompletar zona y carril
-        </label>
-        <button class="btn btn-sm hidden" id="locFromTrack" type="button" title="Ubica el evento con la posición del balón en el tracking">⚽ Del tracking</button>
-        <button class="btn btn-sm" id="clearLoc" type="button" title="Quitar la ubicación del evento">Quitar</button>
-      </div>
-    </div>
+    <!-- ===== Etiquetar ===== -->
+    <div class="ws-body" id="ws-tag">
+      <div class="panel">
+        <h2 class="h-row">Eventos <small class="muted">clic o tecla</small><span class="spacer"></span><button class="btn btn-sm" id="editPanelBtn" type="button" title="Crear o cambiar eventos, descriptores, colores y teclas">✎ Editar panel</button></h2>
+        <div id="categoryButtons" class="cat-grid"></div>
+        <h2>Descriptores <small class="muted" id="descTarget"></small></h2>
+        <div id="descriptorButtons"></div>
 
-    <div class="tabs" role="tablist">
-      <button class="tab active" data-tab="list">Lista de eventos</button>
-      <button class="tab" data-tab="matrix">Matriz</button>
-      <button class="tab" data-tab="map">Mapa</button>
-    </div>
-
-    <div class="tab-body" id="tab-list">
-      <div class="filters">
-        <select id="filterAdd" title="Añade condiciones al filtro"></select>
-        <button class="btn" id="filterMode" title="Cómo se combinan las condiciones"></button>
-        <button class="btn" id="clearFilters" title="Quitar filtros">✕</button>
-      </div>
-      <div class="filter-chips" id="filterChips"></div>
-      <div class="list-head">
-        <span class="muted" id="eventCount"></span>
-        <button class="btn btn-primary" id="playFilteredBtn">▶ Ver clips filtrados</button>
-      </div>
-      <ul id="eventList" class="event-list"></ul>
-    </div>
-
-    <div class="tab-body hidden" id="tab-matrix">
-      <p class="muted small">Cada celda cuenta los eventos. Haz clic en un número para ver esos clips.</p>
-      <div id="matrix" class="matrix-wrap"></div>
-    </div>
-
-    <div class="tab-body hidden" id="tab-map">
-      <div class="map-controls">
-        <div class="seg" id="mapMode">
-          <button type="button" data-mode="points">Puntos / flechas</button>
-          <button type="button" data-mode="heat">Mapa de calor</button>
+        <h2 class="loc-title">Ubicación <small class="muted">clic = punto · arrastrar = pase / tiro</small></h2>
+        <div class="mini-pitch-wrap">
+          <svg id="miniPitch" viewBox="-2 -2 109 72" aria-label="Mini-cancha para ubicar el evento seleccionado"></svg>
         </div>
-        <select id="mapSource" title="Qué punto usar en el mapa de calor">
-          <option value="origin">Origen</option>
-          <option value="dest">Destino</option>
-        </select>
+        <div class="loc-row">
+          <span class="muted small">Ataque →</span>
+          <label class="small check" title="Al ubicar el evento, marca la zona y el carril si existen en el panel">
+            <input type="checkbox" id="autoZone"> Autocompletar zona y carril
+          </label>
+          <button class="btn btn-sm hidden" id="locFromTrack" type="button" title="Ubica el evento con la posición del balón en el tracking">⚽ Del tracking</button>
+          <button class="btn btn-sm" id="clearLoc" type="button" title="Quitar la ubicación del evento">Quitar</button>
+        </div>
       </div>
-      <svg id="bigPitch" viewBox="-2 -2 109 72" aria-label="Mapa de los eventos filtrados"></svg>
-      <p class="muted small" id="mapInfo"></p>
-      <div class="map-legend" id="mapLegend"></div>
+
+      <div class="tab-body" id="tab-list">
+        <h2 class="ws-h">Eventos registrados</h2>
+        <div id="evView">
+          <div class="filters">
+            <select id="filterAdd" title="Añade condiciones al filtro"></select>
+            <button class="btn" id="filterMode" title="Cómo se combinan las condiciones"></button>
+            <button class="btn" id="clearFilters" title="Quitar filtros">✕</button>
+          </div>
+          <div class="filter-chips" id="filterChips"></div>
+          <div class="list-head">
+            <span class="muted" id="eventCount"></span>
+            <span class="list-actions">
+              <button class="btn" id="toPlaylistBtn" type="button" title="Enviar los eventos filtrados a una playlist">Enviar filtrados a Playlist</button>
+              <button class="btn btn-primary" id="playFilteredBtn">▶ Ver clips filtrados</button>
+            </span>
+          </div>
+          <div class="checked-bar hidden" id="checkedBar">
+            <span id="checkedCount"></span>
+            <button class="btn btn-sm" id="checkedAll" type="button" title="Marcar todos los eventos filtrados">Marcar filtrados</button>
+            <button class="btn btn-sm" id="checkedClear" type="button">Desmarcar</button>
+            <span class="spacer"></span>
+            <button class="btn btn-sm btn-primary" id="checkedToPl" type="button">＋ Añadir a playlist</button>
+          </div>
+          <ul id="eventList" class="event-list"></ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== Tracking ===== -->
+    <div class="ws-body hidden" id="ws-track">
+      <div class="trk-intro" id="trackEmpty">
+        <h2 class="ws-h">¿Qué es el tracking?</h2>
+        <p>Son las <b>posiciones de las 22 jugadoras y del balón</b>, varias veces por segundo, en metros sobre la cancha. Las generan sistemas de seguimiento (por ejemplo pitch-replay o Metrica Sports).</p>
+        <p class="muted small">TROPSIQ no las saca de la imagen: <b>lee esos archivos</b> y los sincroniza con tu video. A partir de ahí dibuja la cancha 2D, mide la forma y la estructura de cada equipo y propone situaciones del partido para que tú las valides.</p>
+        <ol class="trk-steps">
+          <li><b>Abre los datos</b>: carpeta de pitch-replay (<code>match.json</code> + <code>frames.parquet</code>) o los dos CSV de Metrica. También puedes arrastrarlos a la ventana.</li>
+          <li><b>Sincroniza</b>: pausa el video en el saque inicial y pulsa <i>⚽ El saque inicial es ahora</i>.</li>
+          <li><b>Analiza</b>: <i>En vivo</i> sigue al video, <i>Estructura</i> resume la forma del equipo y <i>Situaciones</i> propone momentos.</li>
+        </ol>
+        <button class="btn btn-primary" id="trackOpenBtn" type="button">Abrir datos de tracking</button>
+      </div>
+
+      <section class="track-panel hidden" id="trackPanel" aria-label="Tracking">
+        <div class="track-head">
+          <strong>Tracking</strong> <span class="muted small" id="trackLabel"></span>
+          <span class="spacer"></span>
+          <button class="btn btn-sm" id="trackClose" title="Cerrar el tracking (el proyecto conserva la sincronía)">✕</button>
+        </div>
+        <div class="track-head">
+          <label class="small check">Nuestro equipo <select id="trackTeam"></select></label>
+          <label class="small check" title="Si la dirección de ataque sale al revés"><input type="checkbox" id="trackFlip"> Invertir dirección</label>
+        </div>
+        <details class="track-sync" id="trackSyncRow">
+          <summary>Sincronía con el video <span class="muted small" id="trackSyncInfo"></span></summary>
+          <div class="track-head">
+            <button class="btn btn-sm" id="trackKickoff" title="Pausa el video justo en el saque inicial y pulsa aquí">⚽ El saque inicial es ahora</button>
+            <label class="small check" title="Segundo del video en el que empieza el tracking">Desfase <input type="number" id="trackOffset" step="0.04"> s</label>
+            <span id="trackNudge" class="nudge"><button class="btn btn-sm" data-d="-1">−1 s</button><button class="btn btn-sm" data-d="-0.04">−1 fot.</button><button class="btn btn-sm" data-d="0.04">+1 fot.</button><button class="btn btn-sm" data-d="1">+1 s</button></span>
+          </div>
+        </details>
+        <input type="range" id="trackScrub" class="hidden" min="0" step="0.04" value="0" title="Sin video: recorre el tracking">
+      </section>
+
+      <div class="seg trk-views" id="trackViews" role="tablist">
+        <button type="button" data-view="live" class="active" title="La cancha 2D sigue al video fotograma a fotograma">En vivo</button>
+        <button type="button" data-view="shape" title="Posiciones medias, líneas y formación de cada equipo en un tramo">Estructura</button>
+        <button type="button" data-view="sug" title="Situaciones propuestas por el tracking, pendientes de validar">Situaciones <b class="tab-badge" id="sugBadge2"></b></button>
+      </div>
+
+      <div class="trk-view" id="tv-live">
+        <p class="muted small trk-nodata hidden">Abre el tracking para ver la cancha 2D.</p>
+        <canvas id="trackCanvas" title="Clic en una jugadora para ver su velocidad y distancia"></canvas>
+        <div class="track-opts">
+          <label class="small check" title="Polígono que encierra a cada equipo (sin la arquera)"><input type="checkbox" id="trackShape"> Forma</label>
+          <label class="small check" title="Líneas del equipo (defensa, medio, ataque) con la posición media de los últimos segundos"><input type="checkbox" id="trackStruct"> Estructura</label>
+          <label class="small check"><input type="checkbox" id="trackLine"> Línea def.</label>
+          <label class="small check" title="Qué equipo llega antes a cada zona"><input type="checkbox" id="trackControl"> Espacios</label>
+          <label class="small check"><input type="checkbox" id="trackTrails"> Estelas</label>
+          <select id="trackLabels" title="Etiquetas"><option value="num">Dorsal</option><option value="speed">km/h</option><option value="off">Sin etiqueta</option></select>
+        </div>
+        <label class="small check auto" title="Al etiquetar un evento, toma la posición del balón y la jugadora más cercana"><input type="checkbox" id="trackAutoLoc"> Ubicar eventos con el balón</label>
+        <div id="trackStats"></div>
+      </div>
+
+      <div class="trk-view hidden" id="tv-shape">
+        <p class="muted small trk-nodata hidden">Abre el tracking para analizar la estructura.</p>
+        <div class="shape-controls">
+          <label class="small check">Tramo
+            <select id="shapeRange">
+              <option value="window">Alrededor del instante actual (±5 s)</option>
+              <option value="event">Evento seleccionado</option>
+              <option value="filtered">Eventos filtrados</option>
+              <option value="match">Partido completo</option>
+            </select>
+          </label>
+          <div class="seg" id="shapePhase" title="Desde el punto de vista de nuestro equipo">
+            <button type="button" data-phase="all" class="active">Todo</button>
+            <button type="button" data-phase="att">Con balón</button>
+            <button type="button" data-phase="def">Sin balón</button>
+          </div>
+          <label class="small check"><input type="checkbox" id="shapeRival" checked> Rival</label>
+        </div>
+        <canvas id="shapeCanvas" aria-label="Estructura media de los equipos"></canvas>
+        <div id="shapeStats"></div>
+      </div>
+
+      <div class="trk-view hidden" id="tv-sug">
+        <div id="sugView">
+          <div class="sug-top">
+            <p class="muted small" id="sugInfo"></p>
+            <button class="btn btn-sm btn-primary" id="sugDetect" type="button">🔍 Detectar situaciones</button>
+          </div>
+          <div class="sug-filters">
+            <div class="sug-kinds" id="sugKinds"></div>
+            <select id="sugStatus" title="Estado de las sugerencias">
+              <option value="pending">Pendientes</option>
+              <option value="accepted">Aceptadas</option>
+              <option value="rejected">Descartadas</option>
+              <option value="all">Todas</option>
+            </select>
+          </div>
+          <div class="checked-bar">
+            <label class="check small"><input type="checkbox" id="sugAll"> Marcar todas</label>
+            <span class="muted small" id="sugChecked"></span>
+            <span class="spacer"></span>
+            <button class="btn btn-sm btn-ok" id="sugAccept" type="button" title="Crea un evento por cada sugerencia marcada">✓ Aceptar</button>
+            <button class="btn btn-sm" id="sugReject" type="button">✕ Descartar</button>
+            <button class="btn btn-sm btn-primary" id="sugToPl" type="button" title="Acepta las marcadas y las añade a una playlist">→ Playlist</button>
+          </div>
+          <ul id="sugList" class="event-list"></ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== Análisis ===== -->
+    <div class="ws-body hidden" id="ws-analysis">
+      <div class="ana-head">
+        <div class="seg" id="anaMode" role="tablist">
+          <button type="button" data-tab="matrix" class="active">Matriz</button>
+          <button type="button" data-tab="map">Mapa</button>
+        </div>
+        <span class="filter-sum" id="anaFilter"></span>
+      </div>
+
+      <div class="tab-body" id="tab-matrix">
+        <p class="muted small">Cada celda cuenta los eventos. Haz clic en un número para ver esos clips.</p>
+        <div id="matrix" class="matrix-wrap"></div>
+      </div>
+
+      <div class="tab-body hidden" id="tab-map">
+        <div class="map-controls">
+          <div class="seg" id="mapMode">
+            <button type="button" data-mode="points">Puntos / flechas</button>
+            <button type="button" data-mode="heat">Mapa de calor</button>
+          </div>
+          <select id="mapSource" title="Qué punto usar en el mapa de calor">
+            <option value="origin">Origen</option>
+            <option value="dest">Destino</option>
+            <option value="move">Movimiento (tracking)</option>
+          </select>
+          <label class="small check hidden" title="Muestra las sugerencias del tracking pendientes de validar"><input type="checkbox" id="mapSug"> Sugerencias</label>
+        </div>
+        <svg id="bigPitch" viewBox="-2 -2 109 72" aria-label="Mapa de los eventos filtrados"></svg>
+        <p class="muted small" id="mapInfo"></p>
+        <div class="map-legend" id="mapLegend"></div>
+      </div>
+    </div>
+
+    <!-- ===== Playlists ===== -->
+    <div class="ws-body hidden" id="ws-playlist">
+      <div class="tab-body" id="tab-playlist">
+        <div id="plListView">
+          <div class="list-head">
+            <span class="muted" id="plCount"></span>
+            <button class="btn btn-primary" id="plNew" type="button">＋ Nueva playlist</button>
+          </div>
+          <ul class="pl-list" id="plList"></ul>
+        </div>
+        <div id="plDetailView" class="hidden">
+          <div class="pl-head">
+            <button class="btn btn-sm" id="plBack" type="button" title="Volver al listado de playlists">← Playlists</button>
+            <input id="plName" class="pl-name" aria-label="Nombre de la playlist" maxlength="80">
+            <button class="btn btn-sm" id="plMore" type="button" aria-haspopup="menu" title="Más acciones">⋯</button>
+          </div>
+          <div class="pl-actions">
+            <button class="btn btn-primary" id="plPresent" type="button" title="Pantalla completa: ← / → cambia de clip, Espacio pausa, Esc sale">⛶ Presentar</button>
+            <button class="btn" id="plPlay" type="button" title="Reproducir aquí, sin pantalla completa">▶ Reproducir</button>
+            <button class="btn" id="plExport" type="button" title="Genera un video con los dibujos, las pausas y las notas">⤓ Exportar video</button>
+          </div>
+          <p class="muted small" id="plInfo"></p>
+          <ol class="pl-items" id="plItems"></ol>
+        </div>
+      </div>
     </div>
   </aside>
 </main>
@@ -243,13 +424,15 @@
 <dialog id="helpDialog" class="dialog">
   <form method="dialog" class="dialog-inner">
     <h2>Cómo se usa</h2>
+    <p class="muted small">A la izquierda siempre está el <b>video</b> con su barra y la línea de tiempo. A la derecha eliges un <b>espacio de trabajo</b>; las teclas de los eventos funcionan desde cualquiera.</p>
     <ol class="help-steps">
       <li>Abre el video del partido (o arrástralo a la ventana).</li>
-      <li>Reprodúcelo y pulsa un <b>evento</b> (o su tecla) cuando ocurra la jugada.</li>
-      <li>Con el evento seleccionado, pulsa los <b>descriptores</b> y marca en la <b>mini-cancha</b> dónde pasó: clic para un punto, arrastrar para un pase o tiro.</li>
+      <li><b>Etiquetar</b>: pulsa un <b>evento</b> (o su tecla) cuando ocurra la jugada, añade <b>descriptores</b> y marca en la <b>mini-cancha</b> dónde pasó. Debajo está la lista con sus filtros.</li>
       <li>Pausa y <b>dibuja</b>: cada dibujo queda anclado a ese instante. Al reproducir, el video se congela unos segundos para mostrarlo.</li>
-      <li>Filtra la lista, mira la <b>matriz</b> y el <b>mapa</b>, y pulsa <b>Ver clips filtrados</b> para la secuencia de jugadas.</li>
-      <li>Usa <b>Guardar proyecto</b> para tener un respaldo, y <b>Exportar CSV</b> para Excel.</li>
+      <li><b>Tracking</b>: abre los datos de posiciones y sincronízalos. <i>En vivo</i> muestra la cancha 2D, <i>Estructura</i> la formación y las líneas de cada equipo, y <i>Situaciones</i> propone momentos para que los aceptes o descartes.</li>
+      <li><b>Análisis</b>: matriz y mapas de los eventos filtrados.</li>
+      <li><b>Playlists</b>: arma presentaciones con notas tácticas y pulsa <b>Presentar</b> o <b>Exportar video</b>.</li>
+      <li><b>Proyecto</b> guarda un respaldo; <b>Importar / Exportar</b> genera CSV (Excel) y XML (Hudl Sportscode).</li>
     </ol>
     <h3>Atajos de teclado</h3>
     <table class="keys">
@@ -261,16 +444,26 @@
       <tr><td><kbd>Enter</kbd></td><td>Terminar la línea conectada o fijar la flecha curva</td></tr>
       <tr><td><kbd>Supr</kbd></td><td>Borrar el evento seleccionado (o el dibujo, si estás dibujando)</td></tr>
       <tr><td><kbd>Esc</kbd></td><td>Cancelar el trazo / salir del modo dibujo</td></tr>
+      <tr><td>Barra del video</td><td>Clic o arrastre para ir a cualquier momento · pasa el ratón por un marcador para ver el evento · <kbd>Inicio</kbd> <kbd>Fin</kbd> con la barra enfocada</td></tr>
+      <tr><td>Presentación</td><td><kbd>←</kbd> <kbd>→</kbd> cambiar de clip · <kbd>Espacio</kbd> pausar/reanudar (también la pausa táctica) · <kbd>Esc</kbd> salir</td></tr>
     </table>
     <p class="muted small">Tu análisis se guarda automáticamente en este navegador. El video no se copia: en Chrome y Edge, la próxima vez aparece el botón <b>Reconectar último video</b>; en otros navegadores, vuelve a abrir el mismo archivo.</p>
     <div class="dialog-actions"><span class="muted small" id="appVersion"></span><span class="spacer"></span><button class="btn btn-primary">Entendido</button></div>
   </form>
 </dialog>
 
+<div class="export-card hidden" id="exportCard" role="status" aria-live="polite">
+  <div class="export-head"><b id="exportTitle">Exportando video</b><span class="spacer"></span><button class="btn btn-sm" id="exportCancel" type="button">Cancelar</button></div>
+  <div class="export-bar"><i id="exportFill"></i></div>
+  <div class="small muted" id="exportStatus"></div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="app.js"></script>
 <script src="vendor/hyparquet.js"></script>
 <script src="tracking.js"></script>
+<script src="playlists.js"></script>
+<script src="sportscode.js"></script>
 </body>
 </html>

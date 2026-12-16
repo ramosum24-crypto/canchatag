@@ -31,6 +31,7 @@ const trk = {
 Object.assign(settings, {
   trkLabels: settings.trkLabels ?? 'num',
   trkShape: settings.trkShape ?? true,
+  trkStruct: settings.trkStruct ?? true,
   trkLine: settings.trkLine ?? true,
   trkControl: settings.trkControl ?? false,
   trkTrails: settings.trkTrails ?? false,
@@ -524,9 +525,11 @@ function frameAtTime(t) {
 }
 const currentFrame = () => frameAtTime(trackingTime());
 
+const ourRole = () => (cfg()?.team === 'away' ? R_AWAY : R_HOME);
+
 /** Convierte una posición del tracking a la mini-cancha (0–100, nuestro equipo ataca →). */
 function toLoc(d, f, x, y) {
-  const team = cfg()?.team === 'away' ? R_AWAY : R_HOME;
+  const team = ourRole();
   const s = teamSign(d, f, team) ?? 1;
   return { x: round(clamp(((s * x) / d.L + 0.5) * 100, 0, 100)), y: round(clamp(((s * y) / d.W + 0.5) * 100, 0, 100)) };
 }
@@ -557,7 +560,7 @@ function trackingLocate(ev, { quiet = false } = {}) {
   const parts = ['ubicación'];
   if (autoZoneFromLoc(ev)) parts.push('zona y carril');
   // Jugadora de nuestro equipo más cercana al balón (si el tracking trae dorsales)
-  const team = cfg()?.team === 'away' ? R_AWAY : R_HOME;
+  const team = ourRole();
   let best = 3;
   let who = -1;
   for (let r = d.fStart[hit.f]; r < d.fStart[hit.f + 1]; r++) {
@@ -566,16 +569,8 @@ function trackingLocate(ev, { quiet = false } = {}) {
     if (dist <= best) { best = dist; who = r; }
   }
   if (who >= 0 && d.jersey?.has(d.tid[who])) {
-    const num = String(d.jersey.get(d.tid[who]));
-    for (const [g, list] of groups()) {
-      if (!/jugador|player|dorsal/.test(fold(g))) continue;
-      const dsc = list.find((x) => fold(x.name).replace(/[^0-9]/g, '') === num);
-      if (dsc && !ev.descriptors.some((id) => list.some((x) => x.id === id))) {
-        ev.descriptors.push(dsc.id);
-        parts.push(`${dsc.name}`);
-      }
-      break;
-    }
+    const name = markPlayer(ev, String(d.jersey.get(d.tid[who])));
+    if (name) parts.push(name);
   }
   return parts.join(', ');
 }
@@ -585,6 +580,721 @@ function trackingAutoTag(ev) {
   if (!trk.data || !settings.trkAutoLoc) return;
   const res = trackingLocate(ev, { quiet: true });
   if (res) setTimeout(() => toast(`Desde el tracking: ${res}`), 0);
+}
+
+/* ============================================================
+ * Integración con el resto de TROPSIQ (mini-cancha, mapa, selección)
+ * ============================================================ */
+const videoToTrack = (t) => t - (cfg()?.offset ?? trk.data?.videoStart ?? 0);
+const jerseyOf = (d, tid) => (d.jersey?.has(tid) ? String(d.jersey.get(tid)) : '');
+const playerName = (d, tid) => (jerseyOf(d, tid) ? `#${jerseyOf(d, tid)}` : `ID ${tid}`);
+
+/** Posiciones de todas las jugadoras y el balón en un segundo del video, en coordenadas de la mini-cancha. */
+function trackingSnapshot(videoT) {
+  const d = trk.data;
+  if (!d || !hasVideo()) return null;
+  const f = frameAtTime(videoToTrack(videoT));
+  if (f == null || !d.usable[f]) return null;
+  const out = [];
+  const colours = [d.home.colour, d.away.colour];
+  for (let r = d.fStart[f]; r < d.fStart[f + 1]; r++) {
+    if (!d.obs[r] || (d.role[r] > R_AWAY && d.role[r] !== R_BALL)) continue;
+    const p = toLoc(d, f, d.x[r], d.y[r]);
+    if (d.role[r] === R_BALL) out.push({ ...p, ball: true });
+    else {
+      const team = d.role[r] === R_HOME ? d.home.name : d.away.name;
+      out.push({ ...p, colour: colours[d.role[r]], label: `${playerName(d, d.tid[r])} · ${team}`, focus: d.tid[r] === trk.selected });
+    }
+  }
+  out.sort((a, b) => (a.ball ? 1 : 0) - (b.ball ? 1 : 0) || (a.focus ? 1 : 0) - (b.focus ? 1 : 0));
+  return out;
+}
+
+/** Resalta en la cancha 2D a la jugadora vinculada a un evento o sugerencia. */
+function trackingFocus(tid) {
+  if (!trk.data || tid == null) return;
+  trk.selected = tid;
+  renderTracking(true);
+}
+
+/**
+ * Puntos para el mapa de calor de movimiento de la jugadora seleccionada:
+ * durante los clips filtrados si hay filtro, o todo el partido si no. 2 muestras por segundo.
+ */
+function trackingMovePoints(evs) {
+  const d = trk.data;
+  if (!d || trk.selected == null) return { pts: [], label: '' };
+  const filtered = state.filters.conds.length > 0;
+  const off = cfg()?.offset ?? d.videoStart;
+  const wins = filtered ? evs.map((e) => [e.start - off, e.end - off]) : [[0, (d.n - 1) / d.fps]];
+  const step = Math.max(1, Math.round(d.fps / 2));
+  const pts = [];
+  for (const [a, b] of wins) {
+    for (let f = Math.max(0, Math.ceil(a * d.fps)); f <= Math.min(d.n - 1, Math.floor(b * d.fps)) && pts.length < 20000; f += step) {
+      const r = rowOf(d, f, trk.selected);
+      if (okRow(d, r)) { const p = toLoc(d, f, d.x[r], d.y[r]); pts.push([p.x, p.y]); }
+    }
+  }
+  const scope = filtered ? `en ${evs.length} clip${evs.length === 1 ? '' : 's'} filtrado${evs.length === 1 ? '' : 's'}` : 'en todo el partido';
+  return { pts, label: `Movimiento de ${playerName(d, trk.selected)} ${scope} · ${pts.length} muestras (2 por segundo, solo en cámara)` };
+}
+
+/* ============================================================
+ * Detección de situaciones (sugerencias para validar)
+ *
+ * Todo sale de los datos que el tracking ya calcula: posesión por cercanía al balón,
+ * posiciones observadas, velocidad suavizada y dirección de ataque. Son heurísticas,
+ * no un modelo entrenado: por eso cada detección es una SUGERENCIA con su confianza,
+ * y solo el cuerpo técnico la convierte en evento.
+ * ============================================================ */
+const DETECT = {
+  gapS: 1.0,          // huecos sin dueño del balón dentro de una misma posesión
+  minOwnS: 0.32,      // posesiones más cortas se tratan como ruido de cercanía
+  switchS: 3,         // máximo entre la última posesión de un equipo y la primera del otro
+  windowS: 8,         // ventana para medir el avance tras una transición
+  pressR: 12,         // radio de presión (m)
+  pressN: 3,          // jugadoras propias en ese radio
+  pressS: 1.2,
+  zoneR: 15,          // radio para contar superioridades (m)
+  zoneS: 2,
+  sprintS: 1.0,       // sprint: ≥ 25,2 km/h sostenido (umbral de pitch-replay)
+  debounceS: 10,
+};
+
+const zoneWord = (x) => (x < 100 / 3 ? 'tercio defensivo' : x < 200 / 3 ? 'tercio medio' : 'último tercio');
+const laneWord = (y) => (y < 100 / 3 ? 'izquierdo' : y < 200 / 3 ? 'central' : 'derecho');
+const sleep0 = () => new Promise((r) => setTimeout(r, 0));
+
+function ballRow(d, f) {
+  if (f < 0 || f >= d.n || !d.usable[f]) return -1;
+  for (let r = d.fStart[f]; r < d.fStart[f + 1]; r++) if (d.role[r] === R_BALL && d.obs[r]) return r;
+  return -1;
+}
+
+/** Trayectoria del balón (o de una jugadora) en coordenadas de mini-cancha, ~2,5 puntos por segundo. */
+function pathOf(d, f0, f1, tid = null) {
+  const out = [];
+  const step = Math.max(1, Math.round(d.fps * 0.4));
+  for (let f = Math.max(0, f0); f <= Math.min(d.n - 1, f1); f += step) {
+    const r = tid == null ? ballRow(d, f) : rowOf(d, f, tid);
+    if (r < 0 || !okRow(d, r)) continue;
+    const p = toLoc(d, f, d.x[r], d.y[r]);
+    out.push([p.x, p.y]);
+  }
+  return out;
+}
+
+/** Posesiones por equipo: rachas de fotogramas con dueño, sin el ruido de los roces cortos. */
+function possessionRuns(d) {
+  const gap = Math.round(DETECT.gapS * d.fps);
+  const minOwn = Math.max(2, Math.round(DETECT.minOwnS * d.fps));
+  const raw = [];
+  let cur = null;
+  for (let f = 0; f < d.n; f++) {
+    const t = d.ownerRole[f];
+    if (t !== R_HOME && t !== R_AWAY) continue;
+    if (cur && cur.team === t && f - cur.last <= gap) { cur.last = f; cur.count++; continue; }
+    cur = { team: t, first: f, last: f, count: 1 };
+    raw.push(cur);
+  }
+  const merged = [];
+  for (const x of raw.filter((q) => q.count >= minOwn)) {
+    const m = merged[merged.length - 1];
+    if (m && m.team === x.team && x.first - m.last <= Math.round(DETECT.switchS * d.fps)) { m.last = x.last; m.count += x.count; } else merged.push({ ...x });
+  }
+  return merged;
+}
+
+/** Cuenta jugadoras observadas de cada equipo a menos de R metros de un punto. */
+function countNear(d, f, x, y, R) {
+  const n = [0, 0];
+  for (let r = d.fStart[f]; r < d.fStart[f + 1]; r++) {
+    if (!d.obs[r] || d.role[r] > R_AWAY) continue;
+    if (Math.hypot(d.x[r] - x, d.y[r] - y) <= R) n[d.role[r]]++;
+  }
+  return n;
+}
+
+async function detectSituations(d, job) {
+  const out = [];
+  const ours = ourRole();
+  const fps = d.fps;
+  const sec = (f) => f / fps;
+  const dirKnown = d.dirSource !== 'desconocida';
+  const add = (o) => out.push({ team: ours === R_HOME ? 'home' : 'away', tid: null, num: '', path: [], ...o });
+  const tick = async (k) => { job.k = k; job.onProgress?.(k); await sleep0(); };
+
+  // 1) Transiciones: cambios de posesión estables entre equipos
+  const runs = possessionRuns(d);
+  await tick(0.1);
+  for (let i = 1; i < runs.length; i++) {
+    const A = runs[i - 1];
+    const B = runs[i];
+    if (A.team === B.team || B.first - A.last > DETECT.switchS * fps) continue;
+    const f = B.first;
+    const br = ballRow(d, f) >= 0 ? ballRow(d, f) : ballNear(d, f)?.r ?? -1;
+    const loc = br >= 0 ? toLoc(d, d.frame[br], d.x[br], d.y[br]) : null;
+    const fEnd = Math.min(B.last, f + Math.round(DETECT.windowS * fps));
+    const path = pathOf(d, f, fEnd);
+    const gain = B.team === ours;
+    // avance hacia la portería rival del equipo que recupera (en metros)
+    let adv = 0;
+    let advT = 0;
+    if (loc && path.length && dirKnown) {
+      for (let k = 0; k < path.length; k++) {
+        const m = ((gain ? path[k][0] - loc.x : loc.x - path[k][0]) / 100) * d.L;
+        if (m > adv) { adv = m; advT = (k * Math.max(1, Math.round(fps * 0.4))) / fps; }
+      }
+    }
+    const who = gain ? d.owner[f] : d.owner[A.last];
+    const num = who >= 0 ? jerseyOf(d, who) : '';
+    const fast = adv >= 25 && advT <= DETECT.windowS;
+    const conf = clamp(Math.min(A.count, B.count) / (1.2 * fps), 0.3, 1) * (loc ? 1 : 0.75);
+    add({
+      kind: gain ? 'recovery' : 'loss',
+      tt: sec(f), t0: sec(f) - 3, t1: sec(f) + 7,
+      conf,
+      label: gain ? (fast ? 'Transición ofensiva rápida' : 'Transición ofensiva') : (fast ? 'Transición defensiva: rival avanza rápido' : 'Transición defensiva'),
+      detail: `${gain ? 'Recuperación' : 'Pérdida'}${loc ? ` en ${zoneWord(loc.x)}` : ''}${adv >= 15 ? ` · ${gain ? '' : 'rival '}+${Math.round(adv)} m en ${advT.toFixed(1)} s` : ''}${num ? ` · #${num}` : ''}`,
+      tid: who >= 0 ? who : null,
+      num,
+      loc: loc && path.length > 1 ? { ...loc, x2: path[path.length - 1][0], y2: path[path.length - 1][1] } : loc,
+      path,
+    });
+    if (job.cancelled) return out;
+  }
+  await tick(0.25);
+
+  // 2) Llegadas al último tercio y 3) presión alta (necesitan la dirección de ataque)
+  if (dirKnown) {
+    const step = Math.max(1, Math.round(fps / 5));
+    let lastEntry = -Infinity;
+    let lastPress = -Infinity;
+    for (const run of runs) {
+      if (job.cancelled) return out;
+      if (run.team === ours) {
+        // primera vez que el balón entra al último tercio tras estar en campo propio o medio
+        let wasBelow = false;
+        for (let f = run.first; f <= run.last; f += step) {
+          const br = ballRow(d, f);
+          if (br < 0) continue;
+          const p = toLoc(d, f, d.x[br], d.y[br]);
+          if (p.x < 60) wasBelow = true;
+          else if (p.x >= 200 / 3 && wasBelow && sec(f) - lastEntry >= DETECT.debounceS) {
+            lastEntry = sec(f);
+            wasBelow = false;
+            const who = d.owner[f];
+            add({
+              kind: 'finalThird', tt: sec(f), t0: sec(f) - 6, t1: sec(f) + 6,
+              conf: clamp(0.55 + (run.count / fps) / 20, 0.55, 0.95),
+              label: 'Llegada al último tercio',
+              detail: `Por el carril ${laneWord(p.y)}${who >= 0 && d.ownerRole[f] === ours && jerseyOf(d, who) ? ` · #${jerseyOf(d, who)}` : ''}`,
+              tid: who >= 0 && d.ownerRole[f] === ours ? who : null,
+              num: who >= 0 && d.ownerRole[f] === ours ? jerseyOf(d, who) : '',
+              loc: p,
+              path: pathOf(d, f - Math.round(4 * fps), f + Math.round(3 * fps)),
+            });
+          }
+        }
+      } else {
+        // presión alta: el rival tiene el balón en su campo y lo rodean varias de las nuestras
+        let since = -1;
+        for (let f = run.first; f <= run.last + step; f += step) {
+          const br = f <= run.last ? ballRow(d, f) : -1;
+          let ok = false;
+          let n = [0, 0];
+          let p = null;
+          if (br >= 0) {
+            p = toLoc(d, f, d.x[br], d.y[br]);
+            n = countNear(d, f, d.x[br], d.y[br], DETECT.pressR);
+            ok = p.x >= 60 && n[ours] >= DETECT.pressN;
+          }
+          if (ok && since < 0) since = f;
+          if (!ok && since >= 0) {
+            if (sec(f - since) >= DETECT.pressS && sec(since) - lastPress >= DETECT.debounceS) {
+              lastPress = sec(since);
+              const r0 = ballRow(d, since);
+              const p0 = toLoc(d, since, d.x[r0], d.y[r0]);
+              // ¿recuperamos en los 5 s siguientes?
+              const next = runs.find((q) => q.first > run.last - 1 && q.team === ours);
+              const won = next && sec(next.first - run.last) <= 5 && next.first - since <= Math.round(8 * fps);
+              const nMax = countNear(d, since, d.x[r0], d.y[r0], DETECT.pressR)[ours];
+              add({
+                kind: 'press', tt: sec(since), t0: sec(since) - 3, t1: sec(f) + 4,
+                conf: clamp(0.5 + (won ? 0.3 : 0) + sec(f - since) / 10, 0.5, 0.95),
+                label: won ? 'Presión alta con recuperación' : 'Presión alta',
+                detail: `${nMax} propias a menos de ${DETECT.pressR} m del balón · ${sec(f - since).toFixed(1)} s${won ? ` · recuperación en ${sec(next.first - since).toFixed(1)} s` : ''}`,
+                loc: p0,
+                path: pathOf(d, since, f),
+              });
+            }
+            since = -1;
+          }
+        }
+      }
+    }
+  }
+  await tick(0.4);
+
+  // 4) Superioridad / inferioridad numérica cerca del balón
+  {
+    const step = Math.max(1, Math.round(fps / 5));
+    let sign = 0;
+    let since = -1;
+    let best = null;
+    const last = { 1: -Infinity, '-1': -Infinity };
+    const flush = (fEnd) => {
+      if (sign && since >= 0 && sec(fEnd - since) >= DETECT.zoneS && sec(since) - last[sign] >= DETECT.debounceS && best) {
+        last[sign] = sec(since);
+        add({
+          kind: sign > 0 ? 'overload' : 'underload', tt: sec(best.f), t0: sec(since) - 2, t1: sec(fEnd) + 2,
+          conf: clamp(0.45 + Math.abs(best.diff) * 0.12 + sec(fEnd - since) / 20, 0.45, 0.95),
+          label: sign > 0 ? 'Superioridad junto al balón' : 'Inferioridad junto al balón',
+          detail: `${best.n[ours]} vs ${best.n[1 - ours]} a menos de ${DETECT.zoneR} m · ${zoneWord(best.p.x)}, carril ${laneWord(best.p.y)}`,
+          loc: best.p,
+        });
+      }
+      sign = 0; since = -1; best = null;
+    };
+    for (let f = 0; f < d.n; f += step) {
+      if (job.cancelled) return out;
+      if (f % 6000 < step) await tick(0.4 + 0.25 * (f / d.n));
+      const br = ballRow(d, f);
+      let s = 0;
+      let cur = null;
+      if (br >= 0 && d.ownerRole[f] >= 0) {
+        const n = countNear(d, f, d.x[br], d.y[br], DETECT.zoneR);
+        const diff = n[ours] - n[1 - ours];
+        if (Math.abs(diff) >= 2 && Math.max(n[0], n[1]) >= 3) { s = Math.sign(diff); cur = { f, n, diff, p: toLoc(d, f, d.x[br], d.y[br]) }; }
+      }
+      if (s !== sign) { flush(f); if (s) { sign = s; since = f; } }
+      if (cur && (!best || Math.abs(cur.diff) > Math.abs(best.diff))) best = cur;
+    }
+    flush(d.n - 1);
+  }
+
+  // 5) Sprints de nuestras jugadoras
+  {
+    const step = Math.max(1, Math.round(fps / 5));
+    const open = new Map(); // tid -> { f0, last, peak }
+    const finish = (tid, o) => {
+      if (sec(o.last - o.f0) < DETECT.sprintS) return;
+      const r0 = rowOf(d, o.f0, tid);
+      const r1 = rowOf(d, o.last, tid);
+      if (r0 < 0 || r1 < 0) return;
+      const a = toLoc(d, o.f0, d.x[r0], d.y[r0]);
+      const b = toLoc(d, o.last, d.x[r1], d.y[r1]);
+      const dist = Math.max(0, d.cum[r1] - d.cum[r0]);
+      add({
+        kind: 'sprint', tt: sec(o.f0), t0: sec(o.f0) - 2, t1: sec(o.last) + 2,
+        conf: clamp(0.5 + sec(o.last - o.f0) / 6 + (o.peak - SPRINT_MPS) / 10, 0.5, 0.95),
+        label: `Sprint ${playerName(d, tid)}`,
+        detail: `${Math.round(dist)} m en ${sec(o.last - o.f0).toFixed(1)} s · máx. ${Math.round(o.peak * 3.6)} km/h · hacia ${zoneWord(b.x)}`,
+        tid, num: jerseyOf(d, tid),
+        loc: { ...a, x2: b.x, y2: b.y },
+        path: pathOf(d, o.f0, o.last, tid),
+      });
+    };
+    for (let f = 0; f < d.n; f += step) {
+      if (job.cancelled) return out;
+      if (f % 6000 < step) await tick(0.65 + 0.33 * (f / d.n));
+      if (!d.usable[f]) continue;
+      for (let r = d.fStart[f]; r < d.fStart[f + 1]; r++) {
+        if (d.role[r] !== ours || !d.obs[r]) continue;
+        const tid = d.tid[r];
+        const v = speedAt(d, f, tid);
+        const o = open.get(tid);
+        if (v != null && v >= SPRINT_MPS) {
+          if (o && f - o.last <= 2 * step) { o.last = f; o.peak = Math.max(o.peak, v); } else { if (o) finish(tid, o); open.set(tid, { f0: f, last: f, peak: v }); }
+        } else if (o && f - o.last > 2 * step) { finish(tid, o); open.delete(tid); }
+      }
+    }
+    for (const [tid, o] of open) finish(tid, o);
+  }
+  await tick(1);
+  return out;
+}
+
+/** Botón "Detectar situaciones": corre la detección sin bloquear la interfaz y guarda las sugerencias. */
+async function trackingDetect() {
+  const d = trk.data;
+  if (!d) { toast('Primero abre el tracking del partido'); return; }
+  if (trk.detecting) return;
+  const job = { cancelled: false, k: 0 };
+  trk.detecting = job;
+  const btns = [$('#sugDetect')];
+  const label = (k) => { for (const b of btns) { b.disabled = true; b.textContent = `Detectando… ${Math.round(k * 100)}%`; } };
+  job.onProgress = label;
+  label(0);
+  try {
+    const found = await detectSituations(d, job);
+    if (job.cancelled) return;
+    const c = cfg();
+    const kept = sugs().filter((s) => s.status !== 'pending' || s.trackKey !== d.key);
+    const dup = (n) => kept.some((s) => s.trackKey === d.key && s.kind === n.kind && Math.abs(s.tt - n.tt) < 2);
+    const fresh = found.filter((n) => !dup(n)).map((n) => normalizeSuggestion({
+      ...n, id: uid(), trackKey: d.key, offset: c.offset, t0: Math.max(0, n.t0), status: 'pending',
+    }, new Set())).filter(Boolean);
+    state.project.suggestions = [...kept, ...fresh].sort((a, b) => a.tt - b.tt);
+    state.sugFilter.status = 'pending';
+    state.sugChecked.clear();
+    commit();
+    const byKind = {};
+    for (const s of fresh) byKind[s.kind] = (byKind[s.kind] || 0) + 1;
+    const summary = Object.entries(byKind).map(([k, n]) => `${SIT_KINDS[k].short.toLowerCase()} ${n}`).join(', ');
+    setListMode('sug');
+    toast(fresh.length ? `${fresh.length} situaciones propuestas (${summary}). Revísalas y acepta las que quieras.` : 'No se encontraron situaciones nuevas.');
+    if (d.dirSource === 'desconocida') setTimeout(() => toast('Sin dirección de ataque: no se buscaron llegadas al último tercio ni presiones.'), 3000);
+  } catch (err) {
+    console.error(err);
+    toast(`No se pudo analizar el tracking: ${err.message}`);
+  } finally {
+    trk.detecting = null;
+    for (const b of btns) { b.textContent = '🔍 Detectar situaciones'; b.disabled = false; }
+    renderSuggestions();
+  }
+}
+
+/* ============================================================
+ * Estructura del equipo: posiciones medias, líneas y formación
+ *
+ * Se promedia la posición de cada jugadora en un tramo (solo fotogramas en cámara),
+ * se aparta a la arquera y se agrupan las demás por profundidad en 3 o 4 líneas
+ * (defensa, medio(s), ataque). De ahí salen la formación (4-3-3, 4-2-3-1…), la altura
+ * del bloque, el largo, el ancho y la distancia entre líneas.
+ * Todo se expresa con nuestro equipo atacando hacia la derecha.
+ * ============================================================ */
+const SHAPE = {
+  sampleHz: 5,        // muestras por segundo
+  maxSamples: 3000,   // tope de instantes por cálculo (el partido completo se muestrea más espaciado)
+  minShare: 0.3,      // una jugadora cuenta si aparece en al menos el 30 % de los instantes
+  liveWinS: 2,        // capa "Estructura" en vivo: media de ±2 s
+  windowS: 5,         // vista Estructura, tramo "instante actual": ±5 s
+  gkDepth: 22,        // la arquera: la más retrasada, a menos de 22 m de su portería…
+  gkGap: 5,           // …y al menos 5 m por detrás de la siguiente
+};
+
+const shp = { range: 'window', phase: 'all', rival: true, lastKey: '' };
+
+/** Equipo con el balón en cada fotograma (0 local, 1 visitante, −1 no se sabe), arrastrando la última posesión hasta 3 s. */
+function phaseOf(d) {
+  if (d.phase) return d.phase;
+  const ph = new Int8Array(d.n).fill(-1);
+  const gap = Math.round(3 * d.fps);
+  let last = -1;
+  let lastF = -Infinity;
+  for (let f = 0; f < d.n; f++) {
+    if (d.ownerRole[f] >= 0) { last = d.ownerRole[f]; lastF = f; }
+    if (last >= 0 && f - lastF <= gap && d.usable[f]) ph[f] = last;
+  }
+  d.phase = ph;
+  return ph;
+}
+
+/** Divide valores ordenados en k grupos seguidos con la menor varianza interna (programación dinámica exacta). */
+function splitLines(vals, k) {
+  const n = vals.length;
+  const pre = [0];
+  const pre2 = [0];
+  for (const v of vals) { pre.push(pre[pre.length - 1] + v); pre2.push(pre2[pre2.length - 1] + v * v); }
+  const cost = (i, j) => { const sum = pre[j] - pre[i]; return pre2[j] - pre2[i] - (sum * sum) / (j - i); };
+  const dp = Array.from({ length: k + 1 }, () => new Array(n + 1).fill(Infinity));
+  const cut = Array.from({ length: k + 1 }, () => new Array(n + 1).fill(0));
+  dp[0][0] = 0;
+  for (let g = 1; g <= k; g++) {
+    for (let j = g; j <= n; j++) {
+      for (let i = g - 1; i < j; i++) {
+        const c = dp[g - 1][i] + cost(i, j);
+        if (c < dp[g][j]) { dp[g][j] = c; cut[g][j] = i; }
+      }
+    }
+  }
+  const groups = [];
+  let j = n;
+  for (let g = k; g >= 1; g--) {
+    const i = cut[g][j];
+    groups.unshift(Array.from({ length: j - i }, (_, q) => i + q));
+    j = i;
+  }
+  return { groups, sse: dp[k][n] };
+}
+
+const meanOf = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+
+/** Líneas, formación y medidas de un equipo a partir de sus posiciones medias. */
+function teamLines(d, list, frames, attacksRight) {
+  const minN = Math.max(1, frames * SHAPE.minShare);
+  const players = list.filter((o) => o.n >= minN).sort((a, b) => b.n - a.n).slice(0, 11).map((o) => ({
+    tid: o.tid, x: o.sx / o.n, y: o.sy / o.n, rx: o.rx / o.n, ry: o.ry / o.n, share: o.n / frames,
+  }));
+  const res = { players, gk: null, lines: [], formation: '', metrics: null };
+  if (players.length < 5) return res;
+  const dir = attacksRight ? 1 : -1;
+  const depth = (p) => dir * p.x + d.L / 2; // metros desde su propia línea de fondo
+  players.sort((a, b) => depth(a) - depth(b));
+  let out = players;
+  if (depth(players[0]) <= SHAPE.gkDepth && depth(players[1]) - depth(players[0]) >= SHAPE.gkGap) {
+    res.gk = players[0];
+    out = players.slice(1);
+  }
+  const vals = out.map(depth);
+  let best = splitLines(vals, Math.min(3, out.length));
+  if (out.length >= 7) {
+    const four = splitLines(vals, 4);
+    const means = four.groups.map((g) => meanOf(g.map((i) => vals[i])));
+    const minGap = Math.min(...means.slice(1).map((m, i) => m - means[i]));
+    if (four.sse < 0.55 * best.sse && minGap >= 5) best = four; // 4 líneas solo si separan claramente mejor
+  }
+  res.lines = best.groups.map((g) => g.map((i) => out[i]).sort((a, b) => a.y - b.y));
+  res.formation = res.lines.map((l) => l.length).join('-');
+  const lineDepth = res.lines.map((l) => meanOf(l.map(depth)));
+  const ys = out.map((p) => p.y);
+  res.metrics = {
+    block: lineDepth[0],
+    length: lineDepth[lineDepth.length - 1] - lineDepth[0],
+    width: Math.max(...ys) - Math.min(...ys),
+    gaps: lineDepth.slice(1).map((m, i) => m - lineDepth[i]),
+    area: shapeOf(out.map((p) => [p.x, p.y]))?.area ?? null,
+    lineX: lineDepth.map((m) => dir * (m - d.L / 2)), // en coordenadas de la cancha (nuestro ataque →)
+  };
+  return res;
+}
+
+/**
+ * Estructura media de ambos equipos en unos tramos de fotogramas [f0, f1].
+ * phase: 'all' | 'att' (nuestro equipo con el balón) | 'def' (el rival con el balón).
+ */
+function structureOf(d, ranges, { phase = 'all' } = {}) {
+  const ours = ourRole();
+  const ph = phase === 'all' ? null : phaseOf(d);
+  const want = phase === 'att' ? ours : phase === 'def' ? 1 - ours : null;
+  let total = 0;
+  for (const [a, b] of ranges) total += Math.max(0, Math.min(d.n - 1, b) - Math.max(0, a) + 1);
+  const step = Math.max(1, Math.round(d.fps / SHAPE.sampleHz), Math.ceil(total / SHAPE.maxSamples));
+  const acc = new Map();
+  let frames = 0;
+  for (const [a, b] of ranges) {
+    for (let f = Math.max(0, a); f <= Math.min(d.n - 1, b); f += step) {
+      if (!d.usable[f] || (want != null && ph[f] !== want)) continue;
+      const sg = teamSign(d, f, ours) ?? 1;
+      frames++;
+      for (let r = d.fStart[f]; r < d.fStart[f + 1]; r++) {
+        const role = d.role[r];
+        if (role > R_AWAY || !d.obs[r]) continue;
+        let o = acc.get(d.tid[r]);
+        if (!o) { o = { tid: d.tid[r], role, n: 0, sx: 0, sy: 0, rx: 0, ry: 0 }; acc.set(d.tid[r], o); }
+        o.n++;
+        o.sx += sg * d.x[r]; o.sy += sg * d.y[r];
+        o.rx += d.x[r]; o.ry += d.y[r];
+      }
+    }
+  }
+  const all = [...acc.values()];
+  const teams = [R_HOME, R_AWAY].map((role) => teamLines(d, all.filter((o) => o.role === role), frames, role === ours));
+  return { frames, seconds: (frames * step) / d.fps, teams };
+}
+
+/**
+ * Dibuja las líneas de un equipo (y, si se pide, sus posiciones medias con dorsal).
+ * raw: coordenadas reales de la cancha (vista En vivo); si no, nuestro equipo ataca →.
+ */
+function drawStructure(ctx, tm, colour, X, Y, s, { raw = false, nodes = true, label = true } = {}) {
+  if (!tm.lines.length) return;
+  const px = (p) => X(raw ? p.rx : p.x);
+  const py = (p) => Y(raw ? p.ry : p.y);
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const line of tm.lines) {
+    const pts = [...line].sort((a, b) => (raw ? a.ry - b.ry : a.y - b.y));
+    if (pts.length > 1) {
+      ctx.beginPath();
+      pts.forEach((p, i) => (i ? ctx.lineTo(px(p), py(p)) : ctx.moveTo(px(p), py(p))));
+      ctx.strokeStyle = 'rgba(0,0,0,.45)';
+      ctx.lineWidth = Math.max(4, 0.8 * s);
+      ctx.stroke();
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = Math.max(2, 0.45 * s);
+      ctx.stroke();
+    }
+  }
+  if (nodes) {
+    const rad = Math.max(5, 1.3 * s);
+    ctx.font = `600 ${Math.max(9, Math.round(rad * 0.95))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const dot = (p, hollow) => {
+      ctx.beginPath();
+      ctx.arc(px(p), py(p), rad, 0, Math.PI * 2);
+      ctx.fillStyle = hollow ? 'rgba(12,20,36,.85)' : colour;
+      ctx.fill();
+      ctx.strokeStyle = hollow ? colour : 'rgba(255,255,255,.9)';
+      ctx.lineWidth = hollow ? 2 : 1.2;
+      ctx.stroke();
+      const lab = trk.data && jerseyOf(trk.data, p.tid);
+      if (lab) { ctx.fillStyle = '#fff'; ctx.fillText(lab, px(p), py(p) + 0.5); }
+    };
+    for (const line of tm.lines) for (const p of line) dot(p, false);
+    if (tm.gk) dot(tm.gk, true);
+    ctx.textBaseline = 'alphabetic';
+  }
+  if (label && tm.formation) {
+    // formación sobre el bloque, arriba de la cancha
+    const all = tm.lines.flat();
+    const cx = meanOf(all.map(px));
+    const top = Math.min(...all.map(py)) - Math.max(10, 2.2 * s);
+    ctx.font = `700 ${Math.max(11, Math.round(1.8 * s))}px Bahnschrift, "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    const w = ctx.measureText(tm.formation).width + 12;
+    const h = Math.max(16, 2.6 * s);
+    ctx.fillStyle = 'rgba(12,20,36,.82)';
+    roundRectPath(ctx, cx - w / 2, top - h + 4, w, h, 4);
+    ctx.fill();
+    ctx.fillStyle = colour;
+    ctx.fillText(tm.formation, cx, top);
+  }
+  ctx.restore();
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/** Tramos de fotogramas para la vista Estructura según el selector "Tramo". */
+function shapeRanges(d) {
+  const off = cfg()?.offset ?? d.videoStart;
+  const toF = (t) => Math.round((t - off) * d.fps);
+  if (shp.range === 'match') return { ranges: [[0, d.n - 1]], label: 'todo el partido' };
+  if (shp.range === 'event') {
+    const ev = selectedEvent();
+    if (!ev) return { ranges: [], label: '', empty: 'Selecciona un evento (en la lista, la línea de tiempo o la barra del video).' };
+    return { ranges: [[toF(ev.start), toF(ev.end)]], label: `${cat(ev.catId)?.name || 'evento'} ${fmt(ev.start)}–${fmt(ev.end)}` };
+  }
+  if (shp.range === 'filtered') {
+    const evs = filteredEvents();
+    if (!evs.length) return { ranges: [], label: '', empty: 'No hay eventos con el filtro actual.' };
+    return { ranges: evs.map((ev) => [toF(ev.start), toF(ev.end)]), label: `${evs.length} evento${evs.length === 1 ? '' : 's'} (${filterName()})` };
+  }
+  const t = trackingTime();
+  if (t == null) return { ranges: [], label: '', empty: 'Sin datos en este instante.' };
+  const f = Math.round(t * d.fps);
+  const w = Math.round(SHAPE.windowS * d.fps);
+  return { ranges: [[f - w, f + w]], label: `alrededor de ${fmt(hasVideo() ? video.currentTime : t)} (±${SHAPE.windowS} s)` };
+}
+
+/** Vista Tracking › Estructura. Solo recalcula si cambió el tramo, la fase o el instante. */
+function renderShape(force) {
+  const d = trk.data;
+  const cv = $('#shapeCanvas');
+  if (!d || state.ws !== 'track' || state.trackView !== 'shape' || !cv.clientWidth) { shp.lastKey = ''; return; }
+  const f = currentFrame();
+  const bucket = shp.range === 'window' ? Math.round((f ?? -1) / Math.max(1, d.fps / 2)) : '';
+  const key = [shp.range, shp.phase, shp.rival, bucket, cv.clientWidth, state.selectedId, JSON.stringify(state.filters), JSON.stringify(cfg()),
+    shp.range === 'filtered' ? state.project.events.length : ''].join('|');
+  if (!force && key === shp.lastKey) return;
+  shp.lastKey = key;
+
+  const cssW = cv.clientWidth;
+  const cssH = Math.round((cssW * (d.W + 4)) / (d.L + 4));
+  const dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
+    cv.width = Math.round(cssW * dpr);
+    cv.height = Math.round(cssH * dpr);
+    cv.style.height = `${cssH}px`;
+  }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  const s = cssW / (d.L + 4);
+  const X = (x) => (x + d.L / 2 + 2) * s;
+  const Y = (y) => (y + d.W / 2 + 2) * s;
+  drawPitch(ctx, d, X, Y, s);
+
+  const ours = ourRole();
+  const colours = [d.home.colour, d.away.colour];
+  const names = [d.home.name, d.away.name];
+  const { ranges, label, empty } = shapeRanges(d);
+  const msg = (text) => {
+    ctx.fillStyle = 'rgba(12,20,36,.6)';
+    ctx.fillRect(0, 0, cssW, cssH);
+    ctx.fillStyle = '#fff';
+    ctx.font = '13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(text, cssW / 2, cssH / 2);
+    ctx.textAlign = 'left';
+  };
+  if (empty) { msg(empty); $('#shapeStats').innerHTML = ''; return; }
+  const st = structureOf(d, ranges, { phase: shp.phase });
+  const order = shp.rival ? [1 - ours, ours] : [ours]; // el nuestro encima
+  const usableTeams = order.filter((t) => st.teams[t].lines.length);
+  if (!st.frames || !usableTeams.length) {
+    msg(st.frames ? 'Pocas jugadoras visibles en este tramo' : 'Sin instantes en cámara para esta fase');
+    $('#shapeStats').innerHTML = `<p class="muted small">Tramo: ${esc(label)}. Prueba con otro tramo o con "Todo".</p>`;
+    return;
+  }
+  // líneas de referencia de nuestro equipo (altura de cada línea)
+  const om = st.teams[ours].metrics;
+  if (om) {
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = hexA(colours[ours], 0.45);
+    ctx.lineWidth = 1;
+    for (const lx of om.lineX) { ctx.beginPath(); ctx.moveTo(X(lx), Y(-d.W / 2)); ctx.lineTo(X(lx), Y(d.W / 2)); ctx.stroke(); }
+    ctx.setLineDash([]);
+    // distancia entre líneas, abajo
+    ctx.font = `600 ${Math.max(10, Math.round(1.3 * s))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    om.gaps.forEach((g, i) => ctx.fillText(`${Math.round(g)} m`, X((om.lineX[i] + om.lineX[i + 1]) / 2), Y(d.W / 2) - 6));
+    ctx.restore();
+  }
+  for (const t of order) {
+    const tm = st.teams[t];
+    if (!tm.lines.length) continue;
+    const hull = shapeOf(tm.lines.flat().map((p) => [p.x, p.y]))?.hull;
+    if (hull?.length) {
+      ctx.beginPath();
+      hull.forEach((q, i) => (i ? ctx.lineTo(X(q[0]), Y(q[1])) : ctx.moveTo(X(q[0]), Y(q[1]))));
+      ctx.closePath();
+      ctx.fillStyle = hexA(colours[t], t === ours ? 0.14 : 0.08);
+      ctx.fill();
+    }
+    drawStructure(ctx, tm, colours[t], X, Y, s, { nodes: true });
+  }
+  ctx.fillStyle = 'rgba(255,255,255,.75)';
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillText(`${names[ours]} ataca →`, 6, cssH - 6);
+
+  // Tabla
+  const m = (v) => (v == null ? '—' : `${Math.round(v)} m`);
+  const cols = order.slice().reverse(); // nuestro equipo primero
+  const cell = (fn) => cols.map((t) => `<td>${st.teams[t].metrics ? fn(st.teams[t]) : '—'}</td>`).join('');
+  const blockWord = (b) => (b < 30 ? 'bajo' : b < 45 ? 'medio' : 'alto');
+  const phaseTxt = { all: 'con y sin balón', att: `${names[ours]} con el balón`, def: `${names[ours]} sin el balón` }[shp.phase];
+  let h = `<table class="trk-table"><thead><tr><th></th>${cols.map((t) => `<th><span class="ev-dot" style="--c:${colours[t]}"></span>${esc(names[t])}</th>`).join('')}</tr></thead><tbody>`;
+  h += `<tr><th>Formación</th>${cell((tm) => `<b class="formation">${tm.formation}</b>${tm.gk ? '' : ' <span class="muted" title="No se identificó a la arquera">*</span>'}`)}</tr>`;
+  h += `<tr><th title="Distancia de la línea más retrasada (sin arquera) a su propia portería">Altura del bloque</th>${cell((tm) => `${m(tm.metrics.block)} · ${blockWord(tm.metrics.block)}`)}</tr>`;
+  h += `<tr><th title="De la línea más retrasada a la más adelantada">Largo</th>${cell((tm) => m(tm.metrics.length))}</tr>`;
+  h += `<tr><th title="De banda a banda, entre las jugadoras más abiertas">Ancho</th>${cell((tm) => m(tm.metrics.width))}</tr>`;
+  h += `<tr><th title="Distancia entre líneas consecutivas, de atrás hacia adelante">Entre líneas</th>${cell((tm) => tm.metrics.gaps.map((g) => Math.round(g)).join(' · ') + ' m')}</tr>`;
+  h += `<tr><th title="Superficie que ocupan las jugadoras de campo">Área</th>${cell((tm) => (tm.metrics.area == null ? '—' : `${Math.round(tm.metrics.area)} m²`))}</tr>`;
+  h += '</tbody></table>';
+  h += `<p class="muted small">Posiciones medias de ${esc(label)} · ${esc(phaseTxt)} · ${Math.round(st.seconds)} s en cámara.`
+    + `${d.dirSource === 'desconocida' ? ' <b>Dirección de ataque desconocida:</b> la orientación puede salir invertida.' : ''}`
+    + ' La formación se deduce agrupando a las jugadoras por profundidad; en tramos cortos o con muchas jugadoras fuera de cámara es orientativa.</p>';
+  $('#shapeStats').innerHTML = h;
+}
+
+/** Llamado por setTrackView al cambiar de vista. */
+function trackingViewShown(view) {
+  if (view === 'live') renderTracking(true);
+  if (view === 'shape') renderShape(true);
 }
 
 /* ============================================================
@@ -626,12 +1336,13 @@ function renderTracking(force) {
   const d = trk.data;
   if (!d) return;
   const f = currentFrame();
-  const key = `${f}|${trk.selected}|${JSON.stringify(cfg())}|${settings.trkLabels}${settings.trkShape}${settings.trkLine}${settings.trkControl}${settings.trkTrails}`;
+  const cv = cv2d();
+  const cssW = cv.clientWidth;
+  if (!cssW) { trk.lastKey = ''; return; } // vista oculta: se dibuja al mostrarla
+  const key = `${f}|${cssW}|${trk.selected}|${JSON.stringify(cfg())}|${settings.trkLabels}${settings.trkShape}${settings.trkStruct}${settings.trkLine}${settings.trkControl}${settings.trkTrails}`;
   if (!force && key === trk.lastKey) return;
   trk.lastKey = key;
 
-  const cv = cv2d();
-  const cssW = cv.clientWidth;
   const cssH = Math.round((cssW * (d.W + 4)) / (d.L + 4));
   const dpr = window.devicePixelRatio || 1;
   if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
@@ -715,6 +1426,14 @@ function renderTracking(force) {
     }
   });
 
+  // Estructura: líneas del equipo con la posición media de ±2 s
+  let struct = null;
+  if (settings.trkStruct && usable) {
+    const w = Math.round(SHAPE.liveWinS * d.fps);
+    struct = structureOf(d, [[f - w, f + w]]);
+    struct.teams.forEach((tm, team) => drawStructure(ctx, tm, colours[team], X, Y, s, { raw: true, nodes: false }));
+  }
+
   // Estelas (2 s)
   if (settings.trkTrails) {
     const span = Math.round(2 * d.fps);
@@ -732,6 +1451,22 @@ function renderTracking(force) {
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
+  }
+
+  // Trayectoria de la jugadora seleccionada (últimos 5 s), aunque las estelas estén apagadas
+  if (trk.selected != null) {
+    ctx.beginPath();
+    let started = false;
+    for (let g = Math.max(0, f - Math.round(5 * d.fps)); g <= f; g++) {
+      const q = rowOf(d, g, trk.selected);
+      if (!okRow(d, q)) { started = false; continue; }
+      if (!started) { ctx.moveTo(X(d.x[q]), Y(d.y[q])); started = true; } else ctx.lineTo(X(d.x[q]), Y(d.y[q]));
+    }
+    ctx.strokeStyle = 'rgba(54,197,232,.9)'; // Electric Cyan: trayectoria
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([5, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   // Jugadoras y balón
@@ -792,10 +1527,10 @@ function renderTracking(force) {
   ctx.font = '11px system-ui, sans-serif';
   ctx.fillText(sign == null ? 'Dirección de ataque desconocida' : `${(team ? d.away : d.home).name} ataca ${sign > 0 ? '→' : '←'}`, 6, cssH - 6);
 
-  renderStats(d, f, shapes, lines, control);
+  renderStats(d, f, shapes, lines, control, struct);
 }
 
-function renderStats(d, f, shapes, lines, control) {
+function renderStats(d, f, shapes, lines, control, struct) {
   const pc = [d.possCum[f * 2], d.possCum[f * 2 + 1]];
   const tot = pc[0] + pc[1];
   const pct = (i) => (tot ? `${Math.round((pc[i] / tot) * 100)}%` : '—');
@@ -804,6 +1539,7 @@ function renderStats(d, f, shapes, lines, control) {
   let h = `<table class="trk-table"><thead><tr><th></th>
     <th><span class="ev-dot" style="--c:${d.home.colour}"></span>${esc(d.home.name)}</th>
     <th><span class="ev-dot" style="--c:${d.away.colour}"></span>${esc(d.away.name)}</th></tr></thead><tbody>`;
+  if (struct) h += row('Estructura', struct.teams[0].formation || '—', struct.teams[1].formation || '—');
   h += row('Posesión', pct(0), pct(1));
   h += row('Pases*', d.passCum[f * 2], d.passCum[f * 2 + 1]);
   h += row('Ancho', m(shapes[0]?.width), m(shapes[1]?.width));
@@ -830,13 +1566,19 @@ function renderStats(d, f, shapes, lines, control) {
  * ============================================================ */
 function trackingLoop() {
   renderTracking();
+  renderShape(); // solo recalcula si cambió algo (en el tramo "instante actual", cada medio segundo)
   trk.raf = video.paused ? 0 : requestAnimationFrame(trackingLoop);
 }
 
 function syncTrackingUI() {
   const d = trk.data;
   $('#trackPanel').classList.toggle('hidden', !d);
+  $('#trackEmpty').classList.toggle('hidden', !!d);
   $('#locFromTrack').classList.toggle('hidden', !d);
+  $$('#ws-track .trk-nodata').forEach((x) => x.classList.toggle('hidden', !!d));
+  for (const sel of ['#trackCanvas', '#tv-live .track-opts', '#tv-live .auto', '#trackStats', '#tv-shape .shape-controls', '#shapeCanvas', '#shapeStats']) {
+    $(sel).classList.toggle('hidden', !d);
+  }
   if (!d) return;
   const c = cfg();
   $('#trackLabel').textContent = d.label;
@@ -845,13 +1587,22 @@ function syncTrackingUI() {
   $('#trackOffset').value = c.offset;
   $('#trackFlip').checked = !!c.flip;
   $('#trackLabels').value = settings.trkLabels;
-  for (const [id, k] of [['trackShape', 'trkShape'], ['trackLine', 'trkLine'], ['trackControl', 'trkControl'], ['trackTrails', 'trkTrails'], ['trackAutoLoc', 'trkAutoLoc']]) $(`#${id}`).checked = !!settings[k];
+  for (const [id, k] of TRK_TOGGLES) $(`#${id}`).checked = !!settings[k];
   const scrub = $('#trackScrub');
   scrub.classList.toggle('hidden', hasVideo());
   scrub.max = String(Math.max(0, (d.n - 1) / d.fps));
   scrub.value = String(trk.scrubT);
   $('#trackSyncRow').classList.toggle('hidden', !hasVideo());
+  syncInfo();
+  // sin sincronizar todavía: la sección queda abierta para que se vea el paso
+  if (hasVideo() && c.offset === d.videoStart) $('#trackSyncRow').open = true;
   renderTracking(true);
+  renderShape(true);
+}
+
+function syncInfo() {
+  const c = cfg();
+  $('#trackSyncInfo').textContent = c ? `· el tracking empieza en el segundo ${round(c.offset, 2)} del video` : '';
 }
 
 async function trackingOpenFiles(files) {
@@ -870,6 +1621,8 @@ async function trackingOpenFiles(files) {
       : { key: d.key, label: d.label, offset: d.videoStart, team: 'home', flip: false };
     save();
     syncTrackingUI();
+    renderAll();
+    showTab('track');
     toast(`Tracking cargado: ${d.label}${d.dirSource === 'desconocida' ? ' (dirección de ataque desconocida)' : ''}`);
   } catch (err) {
     console.error(err);
@@ -878,9 +1631,11 @@ async function trackingOpenFiles(files) {
 }
 
 function closeTracking() {
+  if (trk.detecting) trk.detecting.cancelled = true;
   trk.data = null;
   trk.selected = null;
   syncTrackingUI();
+  renderAll();
 }
 
 /* Arrastrar una carpeta o archivos de tracking a la ventana */
@@ -931,15 +1686,23 @@ function onTrackCanvasClick(e) {
   }
   trk.selected = who;
   renderTracking(true);
+  if (state.tab === 'map' && settings.mapSource === 'move') renderMap();
 }
 
 function setCfg(patch) {
   Object.assign(state.project.tracking, patch);
   save();
   renderTracking(true);
+  // el desfase mueve las sugerencias pendientes; el equipo y la dirección cambian el mini-mapa
+  renderScrubberMarks();
+  drawTimeline();
+  renderDescriptorButtons();
+  if (sugVisible()) renderSuggestions();
+  syncInfo();
+  renderShape(true);
 }
 
-$('#trackBtn').addEventListener('click', () => $('#trackInput').click());
+$('#trackOpenBtn').addEventListener('click', () => $('#trackInput').click());
 $('#trackInput').addEventListener('change', (e) => { trackingOpenFiles(e.target.files); e.target.value = ''; });
 $('#trackClose').addEventListener('click', closeTracking);
 $('#trackCanvas').addEventListener('click', onTrackCanvasClick);
@@ -960,10 +1723,23 @@ $$('#trackNudge button').forEach((b) => b.addEventListener('click', () => {
   setCfg({ offset });
 }));
 $('#trackLabels').addEventListener('change', (e) => { settings.trkLabels = e.target.value; saveSettings(); renderTracking(true); });
-for (const [id, k] of [['trackShape', 'trkShape'], ['trackLine', 'trkLine'], ['trackControl', 'trkControl'], ['trackTrails', 'trkTrails'], ['trackAutoLoc', 'trkAutoLoc']]) {
+const TRK_TOGGLES = [['trackShape', 'trkShape'], ['trackStruct', 'trkStruct'], ['trackLine', 'trkLine'], ['trackControl', 'trkControl'], ['trackTrails', 'trkTrails'], ['trackAutoLoc', 'trkAutoLoc']];
+for (const [id, k] of TRK_TOGGLES) {
   $(`#${id}`).addEventListener('change', (e) => { settings[k] = e.target.checked; saveSettings(); renderTracking(true); });
 }
 $('#trackScrub').addEventListener('input', (e) => { trk.scrubT = Number(e.target.value); renderTracking(); });
+// Vista Estructura
+$('#shapeRange').addEventListener('change', (e) => { shp.range = e.target.value; renderShape(true); });
+$('#shapePhase').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-phase]');
+  if (!b) return;
+  shp.phase = b.dataset.phase;
+  $$('#shapePhase button').forEach((x) => x.classList.toggle('active', x === b));
+  renderShape(true);
+});
+$('#shapeRival').addEventListener('change', (e) => { shp.rival = e.target.checked; renderShape(true); });
+onRender(() => renderShape());
+
 $('#locFromTrack').addEventListener('click', () => {
   const ev = selectedEvent();
   if (!ev) { toast('Primero crea o selecciona un evento'); return; }
@@ -972,11 +1748,13 @@ $('#locFromTrack').addEventListener('click', () => {
 });
 
 video.addEventListener('play', () => { if (trk.data && !trk.raf) trk.raf = requestAnimationFrame(trackingLoop); });
-for (const evName of ['seeked', 'timeupdate', 'pause']) video.addEventListener(evName, () => renderTracking());
+for (const evName of ['seeked', 'timeupdate', 'pause']) video.addEventListener(evName, () => { renderTracking(); renderShape(); });
 video.addEventListener('loadedmetadata', () => { if (trk.data) syncTrackingUI(); });
-new ResizeObserver(() => renderTracking(true)).observe($('#trackPanel'));
+new ResizeObserver(() => { renderTracking(true); renderShape(true); }).observe($('#ws-track'));
+
+syncTrackingUI(); // sin datos: muestra la explicación y oculta la cancha vacía
 
 if (state.project.tracking?.label) {
   const hint = $('#videoHint');
-  hint.textContent += ` Este partido tenía tracking (${state.project.tracking.label}): vuelve a abrirlo con "Tracking".`;
+  hint.textContent += ` Este partido tenía tracking (${state.project.tracking.label}): vuelve a abrirlo en el espacio Tracking.`;
 }

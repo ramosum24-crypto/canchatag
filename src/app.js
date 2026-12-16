@@ -4,10 +4,22 @@
  * Todo funciona en el navegador: el video se abre desde tu computadora
  * y el análisis se guarda en este navegador (localStorage) y en archivos .json.
  *
- * Formato del proyecto (versión 2, compatible con la 1):
+ * Formato del proyecto (versión 3, compatible con la 1 y la 2):
  *   events[].loc        { x, y } o { x, y, x2, y2 } en 0–100 (ataque hacia la derecha)
+ *   events[].source     'manual' | 'tracker' | 'xml'
+ *   events[].track      { kind, tid, num, path } si nació de una detección del tracking
  *   telestrations[]     { id, t, duration, eventId|null, shapes: [{ tool, color, pts }] }
+ *                       pts en 0–1 sobre la imagen del video (sin las bandas negras)
+ *   playlists[]         { id, name, items: [{ id, eventId, note }] }
+ *   suggestions[]       detecciones del tracking pendientes de validar (ver SIT_KINDS)
  *   id                  identificador del proyecto (para reconectar su video)
+ *
+ * Módulos (scripts clásicos que comparten este ámbito global, en este orden):
+ *   app.js        núcleo: datos, etiquetado, reproductor, timeline, telestración, mapas
+ *   tracking.js   tracking 2D y detección de situaciones
+ *   playlists.js  playlists, modo presentación y exportación de video
+ *   sportscode.js intercambio XML con Hudl Sportscode
+ * Los módulos se enganchan a renderAll() con onRender(fn).
  */
 
 /* ============================================================
@@ -58,19 +70,35 @@ function el(tag, className) {
 /* Dentro del programa de escritorio (Tauri) existe window.__TAURI__; en el navegador no. */
 const TAURI = window.__TAURI__ || null;
 
+const FILE_KINDS = {
+  csv: 'Tabla CSV', json: 'Proyecto TROPSIQ', xml: 'XML de Sportscode', mp4: 'Video MP4', webm: 'Video WebM',
+};
+
 /** Guarda un archivo de texto. Devuelve false si la usuaria canceló. */
 async function download(filename, text, type) {
   if (TAURI) {
-    const ext = filename.split('.').pop();
+    const ext = filename.split('.').pop().toLowerCase();
     const path = await TAURI.dialog.save({
       defaultPath: filename,
-      filters: [{ name: ext === 'csv' ? 'Tabla CSV' : 'Proyecto TROPSIQ', extensions: [ext] }],
+      filters: [{ name: FILE_KINDS[ext] || ext, extensions: [ext] }],
     });
     if (!path) return false;
     await TAURI.core.invoke('save_text', { path, contents: text });
     return true;
   }
-  const blob = new Blob([text], { type });
+  return downloadBlob(filename, new Blob([text], { type }));
+}
+
+/** Guarda un archivo binario (un video). En el navegador lo descarga; en el programa, "Guardar como". */
+async function downloadBlob(filename, blob) {
+  if (TAURI) {
+    const ext = filename.split('.').pop().toLowerCase();
+    const path = await TAURI.dialog.save({ defaultPath: filename, filters: [{ name: FILE_KINDS[ext] || ext, extensions: [ext] }] });
+    if (!path) return false;
+    // Cuerpo binario sin pasar por JSON; la ruta va en una cabecera (codificada: puede tener tildes)
+    await TAURI.core.invoke('save_bytes', new Uint8Array(await blob.arrayBuffer()), { headers: { 'x-path': encodeURIComponent(path) } });
+    return true;
+  }
   const url = URL.createObjectURL(blob);
   const a = el('a');
   a.href = url;
@@ -78,9 +106,46 @@ async function download(filename, text, type) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // El navegador ya tomó la referencia; se libera para no retener el archivo en memoria
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
   return true;
 }
+
+/* ---------- Ganchos para los módulos (tracking, playlists, sportscode) ---------- */
+const renderHooks = [];
+const onRender = (fn) => { renderHooks.push(fn); };
+
+/* ---------- Menú emergente reutilizable ---------- */
+let menuEl = null;
+function closeMenu() {
+  if (menuEl) { menuEl.remove(); menuEl = null; }
+}
+/** items: [{ label, onClick, disabled?, sep?, hint? }] */
+function openMenu(anchor, items) {
+  closeMenu();
+  const m = el('div', 'menu');
+  m.setAttribute('role', 'menu');
+  for (const it of items) {
+    if (it.sep) { m.appendChild(el('hr')); continue; }
+    if (it.title) { const h = el('div', 'menu-title'); h.textContent = it.title; m.appendChild(h); continue; }
+    const b = el('button', 'menu-item');
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.disabled = !!it.disabled;
+    b.innerHTML = `<span>${esc(it.label)}</span>${it.hint ? `<small>${esc(it.hint)}</small>` : ''}`;
+    b.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); it.onClick(); });
+    m.appendChild(b);
+  }
+  document.body.appendChild(m);
+  const r = anchor.getBoundingClientRect();
+  const mw = m.offsetWidth;
+  const mh = m.offsetHeight;
+  m.style.left = `${clamp(r.right - mw, 6, window.innerWidth - mw - 6)}px`;
+  m.style.top = `${r.bottom + mh + 6 > window.innerHeight ? Math.max(6, r.top - mh - 4) : r.bottom + 4}px`;
+  menuEl = m;
+  m.querySelector('button:not(:disabled)')?.focus();
+}
+document.addEventListener('pointerdown', (e) => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }, true);
 
 const slug = (s) => (String(s).trim().replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '_') || 'partido');
 
@@ -96,7 +161,7 @@ function toast(msg) {
 /* ============================================================
  * Ajustes del usuario (no forman parte del proyecto)
  * ============================================================ */
-const settings = { autoFreeze: true, teleDur: 3, autoZone: true, mapMode: 'points', mapSource: 'origin' };
+const settings = { autoFreeze: true, teleDur: 3, autoZone: true, mapMode: 'points', mapSource: 'origin', mapSug: true };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')); } catch { /* ajustes por defecto */ }
 const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* sin espacio */ } };
 
@@ -129,7 +194,7 @@ function defaultPanel() {
 
 function newProject(panel = defaultPanel()) {
   return {
-    version: 2,
+    version: 3,
     id: uid(),
     name: 'Partido sin nombre',
     videoName: '',
@@ -137,8 +202,79 @@ function newProject(panel = defaultPanel()) {
     descriptors: panel.descriptors,
     events: [],
     telestrations: [],
+    playlists: [],
+    suggestions: [],
     tracking: null,
   };
+}
+
+/*
+ * Situaciones que el tracking puede proponer. Ninguna se convierte en evento
+ * sin que el cuerpo técnico la acepte. `match` busca (sin tildes) el evento del panel
+ * que le corresponde por defecto; si no hay ninguno, se elige a mano al aceptar.
+ */
+const SIT_KINDS = {
+  recovery: { label: 'Transición ofensiva', short: 'T. ofensiva', color: '#65D6A2', match: [/transicion ofens/, /recuperacion/, /contraataque/] },
+  loss: { label: 'Transición defensiva', short: 'T. defensiva', color: '#F2555A', match: [/transicion defens/, /perdida/] },
+  press: { label: 'Presión alta', short: 'Presión', color: '#F5A524', match: [/presion/] },
+  finalThird: { label: 'Llegada al último tercio', short: 'Último tercio', color: '#36C5E8', match: [/ultimo tercio/, /llegada/, /ataque posicional/] },
+  overload: { label: 'Superioridad junto al balón', short: 'Superioridad', color: '#A78BFA', match: [/superioridad/] },
+  underload: { label: 'Inferioridad junto al balón', short: 'Inferioridad', color: '#C084FC', match: [/inferioridad/] },
+  sprint: { label: 'Sprint', short: 'Sprint', color: '#F472B6', match: [/sprint/, /desmarque/, /carrera/] },
+};
+const SUG_STATUS = new Set(['pending', 'accepted', 'rejected']);
+const EV_SOURCES = new Set(['manual', 'tracker', 'xml']);
+
+function normalizePath(path) {
+  if (!Array.isArray(path)) return [];
+  return path
+    .filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+    .slice(0, 120)
+    .map((p) => [round(clamp(Number(p[0]), 0, 100)), round(clamp(Number(p[1]), 0, 100))]);
+}
+const optNum = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+function normalizeTrack(t) {
+  if (!t || typeof t !== 'object') return null;
+  return { kind: SIT_KINDS[t.kind] ? t.kind : '', tid: optNum(t.tid), num: String(t.num ?? ''), path: normalizePath(t.path) };
+}
+
+function normalizeSuggestion(s, evIds) {
+  if (!s || !SIT_KINDS[s.kind] || !Number.isFinite(Number(s.tt))) return null;
+  const tt = Number(s.tt);
+  let status = SUG_STATUS.has(s.status) ? s.status : 'pending';
+  let eventId = s.eventId != null && evIds.has(String(s.eventId)) ? String(s.eventId) : null;
+  if (status === 'accepted' && !eventId) status = 'pending'; // su evento se borró: vuelve a revisión
+  if (status !== 'accepted') eventId = null;
+  return {
+    id: String(s.id || uid()),
+    kind: s.kind,
+    trackKey: String(s.trackKey || ''),
+    offset: num(s.offset, 0),
+    tt,
+    t0: Math.min(tt, num(s.t0, tt - 3)),
+    t1: Math.max(tt, num(s.t1, tt + 5)),
+    conf: clamp(num(s.conf, 0.5), 0, 1),
+    label: String(s.label || SIT_KINDS[s.kind].label),
+    detail: String(s.detail || ''),
+    team: s.team === 'away' ? 'away' : 'home',
+    tid: optNum(s.tid),
+    num: String(s.num ?? ''),
+    loc: normalizeLoc(s.loc),
+    path: normalizePath(s.path),
+    status,
+    eventId,
+  };
+}
+
+function normalizePlaylists(list, evIds) {
+  return (Array.isArray(list) ? list : []).filter((pl) => pl && typeof pl === 'object').map((pl) => ({
+    id: String(pl.id || uid()),
+    name: String(pl.name || 'Playlist').slice(0, 80),
+    items: (Array.isArray(pl.items) ? pl.items : [])
+      .filter((it) => it && evIds.has(String(it.eventId)))
+      .map((it) => ({ id: String(it.id || uid()), eventId: String(it.eventId), note: String(it.note || '').slice(0, 280) })),
+  }));
 }
 
 function normalizeLoc(l) {
@@ -198,6 +334,9 @@ function normalizeProject(p) {
       descriptors: Array.isArray(e.descriptors) ? e.descriptors.map(String).filter((id) => descIds.has(id)) : [],
       note: String(e.note || ''),
       loc: normalizeLoc(e.loc),
+      source: EV_SOURCES.has(e.source) ? e.source : 'manual',
+      track: normalizeTrack(e.track),
+      ...(e.extId != null ? { extId: String(e.extId) } : {}),
     }))
     .sort((a, b) => a.start - b.start);
   const evIds = new Set(events.map((e) => e.id));
@@ -213,7 +352,7 @@ function normalizeProject(p) {
     .filter((t) => t.shapes.length)
     .sort((a, b) => a.t - b.t);
   return {
-    version: 2,
+    version: 3,
     id: String(p.id || uid()),
     name: String(p.name || 'Partido sin nombre'),
     videoName: String(p.videoName || ''),
@@ -221,6 +360,9 @@ function normalizeProject(p) {
     descriptors,
     events,
     telestrations,
+    playlists: normalizePlaylists(p.playlists, evIds),
+    suggestions: (Array.isArray(p.suggestions) ? p.suggestions : [])
+      .map((s) => normalizeSuggestion(s, evIds)).filter(Boolean).sort((a, b) => a.tt - b.tt),
     tracking: normalizeTrackingRef(p.tracking),
   };
 }
@@ -262,9 +404,19 @@ const state = {
   project: loadProject(),
   selectedId: null,
   filters: { mode: 'and', conds: [] }, // conds: { type: 'cat'|'desc'|'has', id }
-  tab: 'list',
-  queue: [],          // ids de eventos que se están reproduciendo como lista
+  tab: 'list',         // vista visible: 'list' | 'track' | 'matrix' | 'map' | 'playlist'
+  ws: 'tag',           // espacio de trabajo: 'tag' | 'track' | 'analysis' | 'playlist'
+  anaTab: 'matrix',    // última vista de Análisis
+  trackView: 'live',   // vista de Tracking: 'live' | 'shape' | 'sug'
+  checked: new Set(), // eventos marcados para enviarlos juntos a una playlist
+  selSugId: null,     // sugerencia seleccionada
+  sugChecked: new Set(),
+  sugFilter: { kinds: new Set(), status: 'pending' },
+  sugCat: {},         // sugerencia -> evento del panel elegido para aceptarla
+  queue: [],          // clips en reproducción: { eventId, start, end, note, caption }
   queueIdx: -1,
+  queueName: '',      // nombre de la lista que se reproduce (playlist o filtro)
+  present: null,      // modo presentación: { playlistId }
   clipEnd: null,      // segundo en el que termina el clip actual
   openDurations: {},  // catId -> segundo de inicio (eventos en modo duración)
   tool: 'none',
@@ -291,6 +443,56 @@ const selectedEvent = () => state.project.events.find((e) => e.id === state.sele
 const hasVideo = () => !!video.currentSrc && Number.isFinite(video.duration);
 const teles = () => state.project.telestrations;
 const teleById = (id) => teles().find((t) => t.id === id) || null;
+const evById = (id) => state.project.events.find((e) => e.id === id) || null;
+const sugs = () => state.project.suggestions;
+const sugById = (id) => sugs().find((s) => s.id === id) || null;
+
+/* ---------- Tiempos de una sugerencia ----------
+ * Se guardan en segundos del tracking; el segundo del video depende del desfase de
+ * sincronía actual, así que una sugerencia pendiente se mueve sola si se resincroniza. */
+function sugOffset(s) {
+  const tr = state.project.tracking;
+  return tr && tr.key === s.trackKey ? tr.offset : s.offset;
+}
+function sugRange(s) {
+  const o = sugOffset(s);
+  return { t: s.tt + o, start: Math.max(0, s.t0 + o), end: s.t1 + o };
+}
+const pendingSugs = () => sugs().filter((s) => s.status === 'pending');
+
+/** Evento del panel que corresponde por defecto a un tipo de situación (o undefined). */
+function defaultCatFor(kind) {
+  const k = SIT_KINDS[kind];
+  if (!k) return undefined;
+  for (const re of k.match) {
+    const c = state.project.categories.find((x) => re.test(fold(x.name)));
+    if (c) return c;
+  }
+  return undefined;
+}
+
+/** Quita de las playlists y sugerencias las referencias a eventos que ya no existen. */
+function pruneRefs() {
+  const ids = new Set(state.project.events.map((e) => e.id));
+  for (const pl of state.project.playlists) pl.items = pl.items.filter((it) => ids.has(it.eventId));
+  for (const s of sugs()) if (s.status === 'accepted' && !ids.has(s.eventId)) { s.status = 'pending'; s.eventId = null; }
+  for (const id of [...state.checked]) if (!ids.has(id)) state.checked.delete(id);
+}
+
+/** Marca el descriptor de jugadora con ese dorsal (si el panel lo tiene). Devuelve su nombre o null. */
+function markPlayer(ev, num) {
+  if (!num) return null;
+  for (const [g, list] of groups()) {
+    if (!/jugador|player|dorsal/.test(fold(g))) continue;
+    const d = list.find((x) => fold(x.name).replace(/[^0-9]/g, '') === String(num));
+    if (d && !ev.descriptors.some((id) => list.some((x) => x.id === id))) {
+      ev.descriptors.push(d.id);
+      return d.name;
+    }
+    return null;
+  }
+  return null;
+}
 
 function groups() {
   const map = new Map();
@@ -308,6 +510,9 @@ function condMatch(ev, c) {
   if (c.type === 'desc') return ev.descriptors.includes(c.id);
   if (c.id === 'loc') return !!ev.loc;
   if (c.id === 'tele') return teles().some((t) => t.eventId === ev.id);
+  if (c.id === 'auto') return ev.source === 'tracker';
+  if (c.id === 'manual') return ev.source !== 'tracker';
+  if (c.id === 'pl') return state.project.playlists.some((pl) => pl.items.some((it) => it.eventId === ev.id));
   return true;
 }
 function passesFilter(ev) {
@@ -324,8 +529,11 @@ const filteredEvents = () => state.project.events.filter(passesFilter);
 function condLabel(c) {
   if (c.type === 'cat') return cat(c.id)?.name || '?';
   if (c.type === 'desc') { const d = desc(c.id); return d ? `${d.group}: ${d.name}` : '?'; }
-  return c.id === 'loc' ? 'Con ubicación' : 'Con dibujo';
+  return HAS_LABELS[c.id] || '?';
 }
+const HAS_LABELS = {
+  loc: 'Con ubicación', tele: 'Con dibujo', auto: 'Detectado por el tracking', manual: 'Registrado a mano', pl: 'En alguna playlist',
+};
 
 function commit() {
   save();
@@ -361,7 +569,7 @@ function tagCategory(catId) {
     end = Math.min(video.duration, t + c.post);
   }
 
-  const ev = { id: uid(), catId: c.id, t, start, end, descriptors: [], note: '', loc: null };
+  const ev = { id: uid(), catId: c.id, t, start, end, descriptors: [], note: '', loc: null, source: 'manual', track: null };
   if (typeof trackingAutoTag === 'function') trackingAutoTag(ev);
   state.project.events.push(ev);
   state.project.events.sort((a, b) => a.start - b.start);
@@ -389,26 +597,30 @@ function toggleDescriptor(descId) {
 
 function selectEvent(id, seek) {
   state.selectedId = id;
+  state.selSugId = null;
   const ev = selectedEvent();
-  if (seek && ev && hasVideo()) {
-    cancelQueue();
-    stopReverse();
-    video.currentTime = ev.start;
-  }
+  if (seek && ev && hasVideo()) seekTo(ev.start);
+  if (ev && typeof trackingFocus === 'function') trackingFocus(ev.track?.tid ?? null);
   renderEventList();
   renderDescriptorButtons();
   if (state.tab === 'map') renderMap();
+  renderScrubberMarks();
   drawTimeline();
+  runRenderHooks('select');
 }
 
 function deleteEvent(id) {
   const ev = state.project.events.find((e) => e.id === id);
   if (!ev) return;
   const c = cat(ev.catId);
-  if (!confirm(`¿Borrar el evento "${c ? c.name : ''}" de ${fmt(ev.start)}?`)) return;
+  const inPl = state.project.playlists.filter((pl) => pl.items.some((it) => it.eventId === id)).length;
+  const extra = (inPl ? `\nTambién se quitará de ${inPl} playlist(s).` : '')
+    + (ev.source === 'tracker' ? '\nLa detección del tracking volverá a quedar pendiente.' : '');
+  if (!confirm(`¿Borrar el evento "${c ? c.name : ''}" de ${fmt(ev.start)}?${extra}`)) return;
   state.project.events = state.project.events.filter((e) => e.id !== id);
   for (const t of teles()) if (t.eventId === id) t.eventId = null; // el dibujo queda como anotación libre
   if (state.selectedId === id) state.selectedId = null;
+  pruneRefs();
   commit();
 }
 
@@ -465,57 +677,98 @@ function autoZoneFromLoc(ev) {
 /* ============================================================
  * Reproducción de clips
  * ============================================================ */
-function playQueue(ids) {
-  if (!hasVideo()) { toast('Primero abre el video del partido'); return; }
-  if (!ids.length) { toast('No hay clips para reproducir'); return; }
-  state.queue = ids;
-  state.queueIdx = 0;
-  startClip();
+/** Un clip de la cola: sale de un evento (la playlist le añade su nota táctica). */
+function clipOf(ev, extra = {}) {
+  return { eventId: ev.id, start: ev.start, end: ev.end, note: '', caption: false, ...extra };
 }
 
+function playQueue(ids, name = '') {
+  playClips(ids.map(evById).filter(Boolean).map((ev) => clipOf(ev)), { name });
+}
+
+/** Reproduce clips seguidos. opts: { name, startIdx } */
+function playClips(clips, opts = {}) {
+  if (!hasVideo()) { toast('Primero abre el video del partido'); return false; }
+  if (!clips.length) { toast('No hay clips para reproducir'); return false; }
+  state.queue = clips;
+  state.queueIdx = clamp(opts.startIdx || 0, 0, clips.length - 1);
+  state.queueName = opts.name || '';
+  startClip();
+  return true;
+}
+
+const currentClip = () => state.queue[state.queueIdx] || null;
+
 function startClip() {
-  const ev = state.project.events.find((e) => e.id === state.queue[state.queueIdx]);
+  const clip = currentClip();
+  const ev = clip && evById(clip.eventId);
   if (!ev) { stopQueue(); return; }
   setTool('none');
   endFreeze(false);
   stopReverse();
   state.selectedId = ev.id;
-  state.clipEnd = ev.end;
+  state.selSugId = null;
+  state.clipEnd = clip.end;
   state.noSkip = true; // un dibujo justo al inicio del clip también debe congelar
-  video.currentTime = ev.start;
+  video.currentTime = clip.start;
   video.play();
   const c = cat(ev.catId);
-  $('#playStatusText').textContent = `Clip ${state.queueIdx + 1} de ${state.queue.length}: ${c ? c.name : ''} (${fmt(ev.start)})`;
+  $('#playStatusText').textContent = `${state.queueName ? `${state.queueName} · ` : ''}Clip ${state.queueIdx + 1} de ${state.queue.length}: ${c ? c.name : ''} (${fmt(clip.start)})`;
   $('#playStatus').classList.remove('hidden');
+  showCaption(clip, ev);
   renderEventList();
   renderDescriptorButtons();
+  renderScrubberMarks();
   scrollSelectedIntoView();
+  runRenderHooks('clip');
 }
 
 function stepClip(delta) {
   if (!state.queue.length) return;
   const next = state.queueIdx + delta;
   if (next < 0) { state.queueIdx = 0; startClip(); return; }
-  if (next >= state.queue.length) { stopQueue(); return; }
+  if (next >= state.queue.length) {
+    if (state.present && typeof presentationEnd === 'function') { presentationEnd(); return; }
+    stopQueue();
+    return;
+  }
   state.queueIdx = next;
   startClip();
 }
 
 function cancelQueue() {
+  if (state.present) return; // en la presentación solo se sale con Esc o ✕
   state.queue = [];
   state.queueIdx = -1;
+  state.queueName = '';
   state.clipEnd = null;
   $('#playStatus').classList.add('hidden');
+  hideCaption();
 }
 
 function stopQueue() {
   video.pause();
   cancelQueue();
   renderEventList();
+  runRenderHooks('clip');
 }
 
+/* ---------- Cintillo con la nota táctica del clip ---------- */
+function showCaption(clip, ev) {
+  const box = $('#caption');
+  if (!clip.caption && !clip.note) { hideCaption(); return; }
+  const c = cat(ev.catId);
+  $('#capTag').innerHTML = `<span class="ev-dot" style="--c:${safeColor(c?.color)}"></span>${esc(c?.name || '')}<span class="cap-time">${fmt(clip.start)}</span>`;
+  $('#capNote').textContent = clip.note;
+  $('#capNote').classList.toggle('hidden', !clip.note);
+  box.classList.remove('hidden');
+}
+function hideCaption() { $('#caption').classList.add('hidden'); }
+
 function checkClipEnd() {
-  if (state.clipEnd != null && video.currentTime >= state.clipEnd) stepClip(1);
+  if (state.clipEnd == null || video.currentTime < state.clipEnd) return;
+  if (state.queue.length) stepClip(1);
+  else { state.clipEnd = null; video.pause(); } // tramo suelto (una sugerencia)
 }
 
 /* ============================================================
@@ -526,9 +779,19 @@ function renderAll() {
   renderDescriptorButtons();
   renderFilters();
   renderEventList();
+  renderSuggestions();
   renderMatrix();
   renderMap();
+  renderScrubberMarks();
   drawTimeline();
+  runRenderHooks('all');
+}
+
+/** why: 'all' (datos cambiados), 'select' (selección), 'clip' (cola de clips) */
+function runRenderHooks(why) {
+  for (const fn of renderHooks) {
+    try { fn(why); } catch (err) { console.error(err); }
+  }
 }
 
 function renderCategoryButtons() {
@@ -587,7 +850,7 @@ function renderFilters() {
   for (const [g, list] of groups()) {
     h += `<optgroup label="${esc(g)}">` + list.map((d) => opt({ type: 'desc', id: d.id }, d.name)).join('') + '</optgroup>';
   }
-  h += '<optgroup label="Otros">' + opt({ type: 'has', id: 'loc' }, 'Con ubicación') + opt({ type: 'has', id: 'tele' }, 'Con dibujo') + '</optgroup>';
+  h += '<optgroup label="Otros">' + Object.entries(HAS_LABELS).map(([id, label]) => opt({ type: 'has', id }, label)).join('') + '</optgroup>';
   $('#filterAdd').innerHTML = h;
 
   const modeBtn = $('#filterMode');
@@ -609,7 +872,16 @@ function refreshFiltered() {
   renderFilters();
   renderEventList();
   renderMap();
+  renderScrubberMarks();
   drawTimeline();
+  runRenderHooks('filter');
+}
+
+/** Texto corto que describe el filtro activo (para nombrar playlists). */
+function filterName() {
+  const { conds, mode } = state.filters;
+  if (!conds.length) return 'Todos los eventos';
+  return conds.map(condLabel).join(mode === 'and' ? ' · ' : ' / ').slice(0, 60);
 }
 
 function renderEventList() {
@@ -618,6 +890,8 @@ function renderEventList() {
   const evs = filteredEvents();
   const total = state.project.events.length;
   $('#eventCount').textContent = evs.length === total ? `${total} eventos` : `${evs.length} de ${total} eventos`;
+  $('#toPlaylistBtn').disabled = !evs.length;
+  renderCheckedBar();
   if (!evs.length) {
     const li = el('li', 'empty');
     li.textContent = total
@@ -628,33 +902,99 @@ function renderEventList() {
   }
   const teleCount = {};
   for (const t of teles()) if (t.eventId) teleCount[t.eventId] = (teleCount[t.eventId] || 0) + 1;
-  const playingId = state.queue[state.queueIdx];
+  const plCount = {};
+  for (const pl of state.project.playlists) for (const it of new Set(pl.items.map((x) => x.eventId))) plCount[it] = (plCount[it] || 0) + 1;
+  const playingId = currentClip()?.eventId;
   for (const ev of evs) {
     const c = cat(ev.catId);
-    const li = el('li', 'ev' + (ev.id === state.selectedId ? ' selected' : '') + (ev.id === playingId ? ' playing' : ''));
+    const auto = ev.source === 'tracker';
+    const li = el('li', 'ev' + (ev.id === state.selectedId ? ' selected' : '') + (ev.id === playingId ? ' playing' : '') + (auto ? ' auto' : ''));
     li.style.setProperty('--c', safeColor(c?.color));
     const chips = ev.descriptors.map(desc).filter(Boolean)
       .map((d) => `<span class="chip" title="${esc(d.group)}">${esc(d.name)}</span>`).join('');
-    const icons = (ev.loc ? `<span class="chip ico" title="${ev.loc.x2 != null ? 'Origen y destino en el mapa' : 'Ubicado en el mapa'}">📍${ev.loc.x2 != null ? '→' : ''}</span>` : '')
-      + (teleCount[ev.id] ? `<span class="chip ico" title="Dibujos anclados">✏️ ${teleCount[ev.id]}</span>` : '');
+    const icons = (auto ? `<span class="chip ico auto" title="Detectado por el tracking y confirmado${ev.track?.kind ? `: ${esc(SIT_KINDS[ev.track.kind]?.label || '')}` : ''}">⚙ Auto</span>` : '')
+      + (ev.source === 'xml' ? '<span class="chip ico" title="Importado de un XML de Sportscode">XML</span>' : '')
+      + (ev.loc ? `<span class="chip ico" title="${ev.loc.x2 != null ? 'Origen y destino en el mapa' : 'Ubicado en el mapa'}">📍${ev.loc.x2 != null ? '→' : ''}</span>` : '')
+      + (teleCount[ev.id] ? `<span class="chip ico" title="Dibujos anclados">✏️ ${teleCount[ev.id]}</span>` : '')
+      + (plCount[ev.id] ? `<span class="chip ico" title="Está en ${plCount[ev.id]} playlist(s)">▤ ${plCount[ev.id]}</span>` : '');
     li.innerHTML = `
-      <div class="ev-main"><span class="ev-name">${esc(c ? c.name : '(sin categoría)')}</span>
+      <div class="ev-main"><input type="checkbox" class="ev-check" title="Marcar para enviar a una playlist"${state.checked.has(ev.id) ? ' checked' : ''}>
+        <span class="ev-name">${esc(c ? c.name : '(sin categoría)')}</span>
         <span class="ev-time">${fmt(ev.start)}–${fmt(ev.end)}</span></div>
       <div class="ev-chips">${icons}${chips}${ev.note ? `<span class="ev-note">“${esc(ev.note)}”</span>` : ''}</div>
       <div class="ev-actions">
         <button type="button" data-a="play" title="Ver clip">▶</button>
+        <button type="button" data-a="pl" title="Añadir a una playlist">＋▤</button>
         <button type="button" data-a="note" title="Escribir nota">✎</button>
         <button type="button" data-a="del" title="Borrar evento">✕</button>
       </div>`;
     li.addEventListener('click', (e) => {
-      const a = e.target.closest('button')?.dataset.a;
+      if (e.target.classList.contains('ev-check')) {
+        if (e.target.checked) state.checked.add(ev.id); else state.checked.delete(ev.id);
+        renderCheckedBar();
+        return;
+      }
+      const btn = e.target.closest('button');
+      const a = btn?.dataset.a;
       if (a === 'play') playQueue([ev.id]);
+      else if (a === 'pl') openPlaylistMenu(btn, () => [ev.id], `${c ? c.name : 'Evento'} ${fmt(ev.start)}`);
       else if (a === 'note') editNote(ev.id);
       else if (a === 'del') deleteEvent(ev.id);
       else selectEvent(ev.id, true);
     });
     list.appendChild(li);
   }
+}
+
+function renderCheckedBar() {
+  const n = state.checked.size;
+  $('#checkedBar').classList.toggle('hidden', !n);
+  $('#checkedCount').textContent = `${n} marcado${n === 1 ? '' : 's'}`;
+}
+
+/* ---------- Enviar eventos a una playlist (menú compartido) ---------- */
+/**
+ * getIds: función que devuelve los ids de eventos a añadir (se evalúa al elegir,
+ * porque aceptar sugerencias crea los eventos en ese momento).
+ */
+function openPlaylistMenu(anchor, getIds, suggestedName) {
+  const pls = state.project.playlists;
+  const items = [{ title: 'Añadir a playlist' }];
+  for (const pl of pls) {
+    items.push({ label: pl.name, hint: `${pl.items.length} clips`, onClick: () => addToPlaylist(pl.id, getIds()) });
+  }
+  if (pls.length) items.push({ sep: true });
+  items.push({
+    label: '＋ Nueva playlist…',
+    onClick: () => {
+      const name = prompt('Nombre de la nueva playlist (ej. "Salida de balón", "Rival - Balón parado", "Individual #9"):', suggestedName || '');
+      if (name === null) return;
+      const pl = createPlaylist(name);
+      addToPlaylist(pl.id, getIds());
+    },
+  });
+  openMenu(anchor, items);
+}
+
+function createPlaylist(name) {
+  const pl = { id: uid(), name: String(name).trim().slice(0, 80) || `Playlist ${state.project.playlists.length + 1}`, items: [] };
+  state.project.playlists.push(pl);
+  return pl;
+}
+
+function addToPlaylist(plId, ids) {
+  const pl = state.project.playlists.find((p) => p.id === plId);
+  if (!pl) return;
+  const have = new Set(pl.items.map((it) => it.eventId));
+  const add = ids.filter((id) => evById(id) && !have.has(id));
+  // los clips se añaden en orden cronológico
+  add.sort((a, b) => evById(a).start - evById(b).start);
+  for (const id of add) pl.items.push({ id: uid(), eventId: id, note: '' });
+  commit();
+  const skipped = ids.length - add.length;
+  toast(add.length
+    ? `${add.length} clip${add.length === 1 ? '' : 's'} añadido${add.length === 1 ? '' : 's'} a "${pl.name}"${skipped ? ` (${skipped} ya estaban)` : ''}`
+    : `Esos clips ya estaban en "${pl.name}"`);
 }
 
 function renderMatrix() {
@@ -685,11 +1025,252 @@ function renderMatrix() {
   box.innerHTML = h;
 }
 
+/*
+ * Espacios de trabajo: el video, la barra y la línea de tiempo quedan fijos a la izquierda;
+ * a la derecha se ve un solo espacio a la vez (Etiquetar, Tracking, Análisis o Playlists).
+ * Las teclas de los eventos funcionan desde cualquiera de ellos.
+ */
+const VIEW_WS = { list: 'tag', track: 'track', matrix: 'analysis', map: 'analysis', playlist: 'playlist' };
+const WS_VIEW = { tag: 'list', track: 'track', playlist: 'playlist' };
+
 function showTab(name) {
+  if (!VIEW_WS[name]) name = 'list';
+  const ws = VIEW_WS[name];
   state.tab = name;
-  $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
-  for (const n of ['list', 'matrix', 'map']) $(`#tab-${n}`).classList.toggle('hidden', name !== n);
+  state.ws = ws;
+  $('#layout').dataset.ws = ws;
+  $$('.ws-tab').forEach((t) => {
+    t.classList.toggle('active', t.dataset.ws === ws);
+    t.setAttribute('aria-selected', String(t.dataset.ws === ws));
+  });
+  for (const w of ['tag', 'track', 'analysis', 'playlist']) $(`#ws-${w}`).classList.toggle('hidden', w !== ws);
+  if (ws === 'analysis') {
+    state.anaTab = name;
+    $$('#anaMode button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+    $('#tab-matrix').classList.toggle('hidden', name !== 'matrix');
+    $('#tab-map').classList.toggle('hidden', name !== 'map');
+    renderAnaFilter();
+  }
   if (name === 'map') renderMap();
+  if (ws === 'track') setTrackView(state.trackView);
+  if (settings.ws !== name) { settings.ws = name; saveSettings(); }
+  runRenderHooks('tab');
+}
+
+/** Abre un espacio de trabajo en la última vista que se usó en él. */
+function showWorkspace(ws) {
+  showTab(ws === 'analysis' ? state.anaTab : WS_VIEW[ws] || 'list');
+}
+
+/** Vistas del espacio Tracking: En vivo, Estructura o Situaciones. */
+function setTrackView(view) {
+  state.trackView = view;
+  $$('#trackViews button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  for (const v of ['live', 'shape', 'sug']) $(`#tv-${v}`).classList.toggle('hidden', v !== view);
+  if (view === 'sug') renderSuggestions();
+  if (typeof trackingViewShown === 'function') trackingViewShown(view);
+}
+
+/** Compatibilidad: 'sug' abre Tracking › Situaciones; 'events', Etiquetar. */
+function setListMode(mode) {
+  if (mode === 'sug') { state.trackView = 'sug'; showTab('track'); } else if (state.ws !== 'tag') showTab('list');
+}
+const sugVisible = () => state.ws === 'track' && state.trackView === 'sug';
+
+/** Resumen del filtro activo en Análisis (el filtro se edita en Etiquetar). */
+function renderAnaFilter() {
+  const box = $('#anaFilter');
+  if (!box) return;
+  const n = filteredEvents().length;
+  box.innerHTML = state.filters.conds.length
+    ? `<span title="El filtro se edita en Etiquetar">Filtro: <b>${esc(filterName())}</b> · ${n} evento${n === 1 ? '' : 's'}</span> <button class="btn btn-sm" type="button" data-a="clear">Quitar</button>`
+    : `<span class="muted">Todos los eventos (${n}) · para filtrar, ve a <a href="#" data-a="tag">Etiquetar</a></span>`;
+}
+
+/* ============================================================
+ * Sugerencias del tracking: validación del cuerpo técnico
+ * ============================================================ */
+function visibleSugs() {
+  const f = state.sugFilter;
+  return sugs().filter((s) => (f.status === 'all' || s.status === f.status) && (!f.kinds.size || f.kinds.has(s.kind)));
+}
+
+function renderSuggestions() {
+  const all = sugs();
+  const pend = all.filter((s) => s.status === 'pending').length;
+  $('#sugBadge').textContent = pend ? String(pend) : '';
+  $('#sugBadge2').textContent = pend ? String(pend) : '';
+  if (!sugVisible()) return;
+  const tracking = typeof trk !== 'undefined' && trk.data;
+  $('#sugDetect').disabled = !tracking;
+  $('#sugDetect').title = tracking ? 'Analiza el tracking cargado y propone situaciones' : 'Primero abre y sincroniza el tracking (botón Tracking)';
+  $('#sugInfo').innerHTML = all.length
+    ? `${pend} pendiente${pend === 1 ? '' : 's'} de validar. Ninguna detección se guarda como evento hasta que la aceptes.`
+    : tracking
+      ? 'Pulsa <b>Detectar situaciones</b> para que el tracking proponga transiciones, presiones, llegadas, superioridades y sprints.'
+      : 'Abre el <b>Tracking</b> del partido y sincronízalo con el video. Después, <b>Detectar situaciones</b> propondrá momentos para revisar.';
+
+  // Filtro por tipo (con conteos según el estado elegido)
+  const f = state.sugFilter;
+  for (const k of [...f.kinds]) if (!SIT_KINDS[k]) f.kinds.delete(k);
+  const byStatus = all.filter((s) => f.status === 'all' || s.status === f.status);
+  const counts = {};
+  for (const s of byStatus) counts[s.kind] = (counts[s.kind] || 0) + 1;
+  $('#sugKinds').innerHTML = Object.entries(SIT_KINDS).filter(([k]) => counts[k] || f.kinds.has(k)).map(([k, v]) =>
+    `<button type="button" class="kchip${f.kinds.has(k) ? ' on' : ''}" data-k="${k}" style="--c:${v.color}">${esc(v.short)} <b>${counts[k] || 0}</b></button>`).join('');
+  $('#sugStatus').value = f.status;
+
+  const vis = visibleSugs();
+  for (const id of [...state.sugChecked]) if (!vis.some((s) => s.id === id)) state.sugChecked.delete(id);
+  $('#sugAll').checked = vis.length > 0 && vis.every((s) => state.sugChecked.has(s.id));
+  const nChecked = state.sugChecked.size;
+  for (const id of ['sugAccept', 'sugReject', 'sugToPl']) $(`#${id}`).disabled = !nChecked;
+  $('#sugChecked').textContent = nChecked ? `${nChecked} marcada${nChecked === 1 ? '' : 's'}` : '';
+
+  const list = $('#sugList');
+  list.innerHTML = '';
+  if (!vis.length) {
+    const li = el('li', 'empty');
+    li.textContent = all.length ? 'Ninguna sugerencia con este filtro.' : 'Sin sugerencias todavía.';
+    list.appendChild(li);
+    return;
+  }
+  const catOpts = (s) => {
+    const chosen = state.sugCat[s.id] ?? defaultCatFor(s.kind)?.id ?? '';
+    return `<option value=""${chosen ? '' : ' selected'} disabled>Tipo de evento…</option>`
+      + state.project.categories.map((c) => `<option value="${esc(c.id)}"${c.id === chosen ? ' selected' : ''}>${esc(c.name)}</option>`).join('')
+      + `<option value="new:${s.kind}"${chosen === `new:${s.kind}` ? ' selected' : ''}>＋ Crear «${esc(SIT_KINDS[s.kind].label)}»</option>`;
+  };
+  for (const s of vis) {
+    const k = SIT_KINDS[s.kind];
+    const r = sugRange(s);
+    const li = el('li', `ev sug ${s.status}${s.id === state.selSugId ? ' selected' : ''}`);
+    li.style.setProperty('--c', k.color);
+    const pct = Math.round(s.conf * 100);
+    const statusTxt = s.status === 'accepted' ? '<span class="chip ico auto">✓ Aceptada</span>' : s.status === 'rejected' ? '<span class="chip ico">Descartada</span>' : '';
+    li.innerHTML = `
+      <div class="ev-main"><input type="checkbox" class="ev-check"${state.sugChecked.has(s.id) ? ' checked' : ''} title="Marcar">
+        <span class="ev-name">${esc(s.label)}</span>
+        <span class="ev-time">${fmt(r.t)}</span></div>
+      <div class="ev-chips">${statusTxt}<span class="conf" title="Confianza de la detección"><i style="width:${pct}%"></i></span><span class="muted small">${pct}%</span>
+        ${s.detail ? `<span class="sug-detail">${esc(s.detail)}</span>` : ''}</div>
+      ${s.status === 'pending' ? `<div class="sug-accept"><select data-a="cat" title="Evento del panel con el que se guardará">${catOpts(s)}</select>
+        <button type="button" class="btn btn-sm btn-ok" data-a="accept" title="Crear el evento">✓ Aceptar</button>
+        <button type="button" class="btn btn-sm" data-a="reject" title="Descartar esta detección">✕</button></div>` : ''}
+      <div class="ev-actions">
+        <button type="button" data-a="play" title="Ver el momento">▶</button>
+        ${s.status === 'accepted' ? '<button type="button" data-a="goto" title="Ir al evento creado">↗</button>' : ''}
+        ${s.status === 'rejected' ? '<button type="button" data-a="restore" title="Volver a pendiente">↺</button>' : ''}
+      </div>`;
+    li.addEventListener('click', (e) => {
+      if (e.target.classList.contains('ev-check')) {
+        if (e.target.checked) state.sugChecked.add(s.id); else state.sugChecked.delete(s.id);
+        renderSuggestions();
+        return;
+      }
+      if (e.target.closest('select')) return;
+      const a = e.target.closest('button')?.dataset.a;
+      if (a === 'accept') {
+        const ev = acceptSuggestion(s.id);
+        if (ev) { commit(); toast(`Evento creado: ${cat(ev.catId)?.name} ${fmt(ev.start)}`); }
+      } else if (a === 'reject') { s.status = 'rejected'; commit(); }
+      else if (a === 'restore') { s.status = 'pending'; commit(); }
+      else if (a === 'goto') { showTab('list'); selectEvent(s.eventId, true); scrollSelectedIntoView(); }
+      else if (a === 'play') playRange(s);
+      else selectSuggestion(s.id, true);
+    });
+    li.querySelector('select')?.addEventListener('change', (e) => { state.sugCat[s.id] = e.target.value; });
+    list.appendChild(li);
+  }
+}
+
+/** Selecciona una sugerencia: salta a su momento y muestra su información. */
+function selectSuggestion(id, seek, reveal = true) {
+  const s = sugById(id);
+  if (!s) return;
+  state.selSugId = id;
+  state.selectedId = s.status === 'accepted' ? s.eventId : null;
+  if (reveal && !sugVisible()) setListMode('sug');
+  if (seek && hasVideo()) seekTo(sugRange(s).start);
+  if (typeof trackingFocus === 'function') trackingFocus(s.tid);
+  renderSuggestions();
+  renderDescriptorButtons();
+  renderScrubberMarks();
+  drawTimeline();
+  if (state.tab === 'map') renderMap();
+  $('#sugList .ev.selected')?.scrollIntoView({ block: 'nearest' });
+}
+
+/** Reproduce el tramo de una sugerencia sin crear un evento. */
+function playRange(s) {
+  if (!hasVideo()) { toast('Primero abre el video del partido'); return; }
+  const r = sugRange(s);
+  selectSuggestion(s.id, false);
+  cancelQueue();
+  endFreeze(false);
+  stopReverse();
+  state.clipEnd = r.end;
+  state.noSkip = true;
+  video.currentTime = r.start;
+  video.play();
+}
+
+/** Convierte una sugerencia en evento (validación del entrenador). Devuelve el evento o null. */
+function acceptSuggestion(id) {
+  const s = sugById(id);
+  if (!s || s.status === 'accepted') return s ? evById(s.eventId) : null;
+  let catId = state.sugCat[s.id] ?? defaultCatFor(s.kind)?.id;
+  if (catId && catId.startsWith('new:')) {
+    // crea en el panel el evento de ese tipo de situación (o reutiliza uno con ese nombre)
+    const k = SIT_KINDS[s.kind];
+    let c = state.project.categories.find((x) => fold(x.name) === fold(k.label));
+    if (!c) {
+      c = { id: uid(), name: k.label, color: k.color, key: '', pre: 3, post: 5, mode: 'instant' };
+      state.project.categories.push(c);
+    }
+    catId = c.id;
+    for (const x of sugs()) if (state.sugCat[x.id] === `new:${s.kind}`) state.sugCat[x.id] = c.id;
+  }
+  const c = cat(catId);
+  if (!c) return null;
+  const r = sugRange(s);
+  const dur = hasVideo() ? video.duration : Infinity;
+  const ev = {
+    id: uid(),
+    catId: c.id,
+    t: r.t,
+    start: clamp(r.start, 0, dur),
+    end: Math.min(dur, r.end),
+    descriptors: [],
+    note: s.detail,
+    loc: s.loc ? { ...s.loc } : null,
+    source: 'tracker',
+    track: { kind: s.kind, tid: s.tid, num: s.num, path: s.path.map((p) => [...p]) },
+  };
+  if (ev.end <= ev.start) ev.end = ev.start + 0.5;
+  autoZoneFromLoc(ev);
+  markPlayer(ev, s.num);
+  state.project.events.push(ev);
+  state.project.events.sort((a, b) => a.start - b.start);
+  s.status = 'accepted';
+  s.eventId = ev.id;
+  state.selectedId = ev.id;
+  return ev;
+}
+
+/** Acepta varias: devuelve los eventos creados y cuántas no tenían tipo de evento. */
+function acceptMany(ids) {
+  const made = [];
+  let missing = 0;
+  for (const id of ids) {
+    const s = sugById(id);
+    if (!s) continue;
+    if (s.status === 'accepted') { const ev = evById(s.eventId); if (ev) made.push(ev); continue; }
+    const ev = acceptSuggestion(id);
+    if (ev) made.push(ev); else missing++;
+  }
+  if (missing) toast(`${missing} sin tipo de evento: elige uno en la lista de cada sugerencia`);
+  return made;
 }
 
 /* ============================================================
@@ -726,6 +1307,13 @@ function arrowSVG(x1, y1, x2, y2, color, w, head) {
     + `<polygon points="${x2},${y2} ${p(ang - 0.45)} ${p(ang + 0.45)}" fill="${color}"/>`;
 }
 
+/** Trayectoria del tracking (0–100) como polilínea discontinua. */
+function pathSVG(path, color, size = 1) {
+  if (!path || path.length < 2) return '';
+  const pts = path.map(([x, y]) => `${PX(x)},${PY(y)}`).join(' ');
+  return `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="${0.45 * size}" stroke-dasharray="${1.4 * size} ${0.9 * size}" stroke-linecap="round" stroke-linejoin="round" opacity=".9"/>`;
+}
+
 function locSVG(loc, color, size = 1) {
   const x = PX(loc.x);
   const y = PY(loc.y);
@@ -748,7 +1336,14 @@ function renderMiniPitch() {
   svg.classList.toggle('disabled', !ev);
   const loc = state.miniDrag ? state.miniDrag.loc : ev?.loc;
   const color = ev ? safeColor(cat(ev.catId)?.color) : '#fff';
-  svg.innerHTML = pitchSVG() + (loc ? `<g class="mk sel">${locSVG(loc, color, 1.2)}</g>` : '')
+  // Posiciones del tracking en el instante del evento (contexto para ubicarlo)
+  const snap = ev && typeof trackingSnapshot === 'function' ? trackingSnapshot(ev.t) : null;
+  const players = snap ? `<g class="snap">${snap.map((p) => (p.ball
+    ? `<circle cx="${PX(p.x)}" cy="${PY(p.y)}" r=".75" class="snap-ball"/>`
+    : `<circle cx="${PX(p.x)}" cy="${PY(p.y)}" r="1.25" fill="${p.colour}" class="snap-p${p.focus ? ' focus' : ''}"><title>${esc(p.label)}</title></circle>`)).join('')}</g>` : '';
+  svg.innerHTML = pitchSVG() + players
+    + (ev?.track?.path?.length ? pathSVG(ev.track.path, color, 1.1) : '')
+    + (loc ? `<g class="mk sel">${locSVG(loc, color, 1.2)}</g>` : '')
     + (!ev ? '<text x="52.5" y="36" class="p-msg">Selecciona un evento</text>' : '');
   $('#clearLoc').disabled = !ev || !ev.loc;
 }
@@ -845,12 +1440,24 @@ function renderMap() {
   let info = `${located.length} de ${evs.length} eventos filtrados tienen ubicación`;
   const counts = new Map();
 
+  // Fuente "Movimiento": solo con tracking cargado y una jugadora elegida en la cancha 2D
+  const moveOk = typeof trackingMovePoints === 'function' && trk.data && trk.selected != null;
+  $('#mapSource option[value="move"]').disabled = !moveOk;
+  if (settings.mapSource === 'move' && !moveOk && mode === 'heat') info = 'Para el mapa de movimiento, abre el tracking y haz clic en una jugadora de la cancha 2D. ';
+
   if (mode === 'heat') {
     const useDest = settings.mapSource === 'dest';
-    const pts = located
-      .filter((e) => !useDest || e.loc.x2 != null)
-      .map((e) => (useDest ? [e.loc.x2, e.loc.y2] : [e.loc.x, e.loc.y]));
-    if (useDest) info += ` · ${pts.length} con destino`;
+    let pts;
+    if (settings.mapSource === 'move') {
+      const mv = moveOk ? trackingMovePoints(evs) : { pts: [], label: '' };
+      pts = mv.pts;
+      if (moveOk) info = mv.label;
+    } else {
+      pts = located
+        .filter((e) => !useDest || e.loc.x2 != null)
+        .map((e) => (useDest ? [e.loc.x2, e.loc.y2] : [e.loc.x, e.loc.y]));
+      if (useDest) info += ` · ${pts.length} con destino`;
+    }
     if (pts.length) body = `<image href="${heatmapDataURL(pts)}" x="0" y="0" width="105" height="68" preserveAspectRatio="none"/>`;
     $('#mapLegend').innerHTML = '<span class="muted small">Menos</span><span class="heat-scale"></span><span class="muted small">Más</span>';
   } else {
@@ -859,18 +1466,35 @@ function renderMap() {
       const c = cat(ev.catId);
       const color = safeColor(c?.color);
       counts.set(ev.catId, (counts.get(ev.catId) || 0) + 1);
-      body += `<g class="mk${ev.id === state.selectedId ? ' sel' : ''}" data-id="${esc(ev.id)}"><title>${esc(c?.name || '')} · ${fmt(ev.t)}</title>${locSVG(ev.loc, color)}</g>`;
+      const sel = ev.id === state.selectedId;
+      body += `<g class="mk${sel ? ' sel' : ''}${ev.source === 'tracker' ? ' auto' : ''}" data-id="${esc(ev.id)}"><title>${esc(c?.name || '')} · ${fmt(ev.t)}${ev.source === 'tracker' ? ' · tracking' : ''}</title>`
+        + `${ev.track?.path?.length ? pathSVG(ev.track.path, color, sel ? 1.2 : 0.8) : ''}${locSVG(ev.loc, color)}</g>`;
     }
+    // Sugerencias pendientes: huecas, para revisarlas en el contexto del mapa
+    let nSug = 0;
+    if (settings.mapSug) {
+      for (const s of pendingSugs()) {
+        if (!s.loc) continue;
+        const k = SIT_KINDS[s.kind];
+        const sel = s.id === state.selSugId;
+        nSug++;
+        body += `<g class="mk sugmk${sel ? ' sel' : ''}" data-sug="${esc(s.id)}"><title>Sugerencia: ${esc(s.label)} · ${fmt(sugRange(s).t)}</title>`
+          + `${pathSVG(s.path, k.color, sel ? 1.1 : 0.7)}<circle cx="${PX(s.loc.x)}" cy="${PY(s.loc.y)}" r="${sel ? 1.6 : 1.2}" fill="none" stroke="${k.color}" stroke-width=".55" stroke-dasharray=".9 .6"/></g>`;
+      }
+    }
+    if (nSug) info += ` · ${nSug} sugerencias pendientes (huecas)`;
     $('#mapLegend').innerHTML = state.project.categories.filter((c) => counts.has(c.id))
       .map((c) => `<span class="lg"><span class="ev-dot" style="--c:${safeColor(c.color)}"></span>${esc(c.name)} <b>${counts.get(c.id)}</b></span>`).join('');
   }
+  $('#mapSug').closest('label').classList.toggle('hidden', mode !== 'points' || !sugs().length);
+  $('#mapSug').checked = settings.mapSug;
   const pitch = pitchSVG();
   // el calor va debajo de las líneas; los puntos encima
   svg.innerHTML = mode === 'heat'
     ? pitch.replace('<g class="p-thirds">', `${body}<g class="p-thirds">`)
     : pitch + body;
   svg.insertAdjacentHTML('beforeend', '<text x="103" y="66.6" class="p-dir">Ataque →</text>');
-  $('#mapInfo').textContent = located.length ? info : `${info}. Ubica eventos con la mini-cancha del panel.`;
+  $('#mapInfo').textContent = located.length || settings.mapSource === 'move' ? info : `${info}. Ubica eventos con la mini-cancha del panel.`;
 }
 
 /* ============================================================
@@ -893,16 +1517,20 @@ function truncate(ctx, text, maxW) {
   return t + '…';
 }
 
+/** Sugerencias que se dibujan en la fila del tracking: las pendientes y la seleccionada. */
+const timelineSugs = () => sugs().filter((s) => s.status === 'pending' || s.id === state.selSugId);
+
 function timelineGeom() {
   const cv = $('#timeline');
   const cssW = cv.parentElement.clientWidth;
-  const rows = Math.max(1, state.project.categories.length);
+  const sugRow = timelineSugs().length ? state.project.categories.length : -1;
+  const rows = Math.max(1, state.project.categories.length + (sugRow >= 0 ? 1 : 0));
   const cssH = RULER_H + rows * ROW_H + 4;
-  return { cv, cssW, cssH, tw: Math.max(10, cssW - LABEL_W - 8) };
+  return { cv, cssW, cssH, tw: Math.max(10, cssW - LABEL_W - 8), sugRow };
 }
 
 function drawTimeline() {
-  const { cv, cssW, cssH, tw } = timelineGeom();
+  const { cv, cssW, cssH, tw, sugRow } = timelineGeom();
   const dpr = window.devicePixelRatio || 1;
   if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
     cv.width = Math.round(cssW * dpr);
@@ -925,6 +1553,17 @@ function drawTimeline() {
     ctx.fillStyle = '#c8d5e6';
     ctx.fillText(truncate(ctx, c.name, LABEL_W - 26), 20, y + ROW_H / 2);
   });
+  if (sugRow >= 0) {
+    const y = RULER_H + sugRow * ROW_H;
+    ctx.fillStyle = 'rgba(54,197,232,.07)';
+    ctx.fillRect(0, y, cssW, ROW_H);
+    ctx.strokeStyle = '#36C5E8';
+    ctx.setLineDash([2, 2]);
+    ctx.strokeRect(6.5, y + 6.5, 7, 7);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#36C5E8';
+    ctx.fillText('Sugerencias (tracking)', 20, y + ROW_H / 2);
+  }
   ctx.fillStyle = '#223a5f';
   ctx.fillRect(LABEL_W - 1, 0, 1, cssH);
 
@@ -960,11 +1599,37 @@ function drawTimeline() {
     ctx.globalAlpha = passesFilter(ev) ? 0.95 : 0.22;
     ctx.fillStyle = safeColor(cats[i].color);
     ctx.fillRect(x1, y, w, ROW_H - 6);
+    if (ev.source === 'tracker') {
+      // confirmado desde el tracking: borde superior punteado
+      ctx.fillStyle = 'rgba(255,255,255,.85)';
+      for (let xx = x1 + 1; xx < x1 + w - 1; xx += 4) ctx.fillRect(xx, y + 1, 2, 2);
+    }
     ctx.globalAlpha = 1;
     if (ev.id === state.selectedId) {
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 2;
       ctx.strokeRect(x1 - 1, y - 1, w + 2, ROW_H - 4);
+      ctx.lineWidth = 1;
+    }
+  }
+
+  // Sugerencias del tracking pendientes de validar: huecas y discontinuas
+  if (sugRow >= 0) {
+    const y = RULER_H + sugRow * ROW_H + 3;
+    for (const s of timelineSugs()) {
+      const r = sugRange(s);
+      const x1 = x(r.start);
+      const w = Math.max(3, x(r.end) - x1);
+      const color = SIT_KINDS[s.kind].color;
+      ctx.globalAlpha = 0.18;
+      ctx.fillStyle = color;
+      ctx.fillRect(x1, y, w, ROW_H - 6);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = s.id === state.selSugId ? '#ffffff' : color;
+      ctx.lineWidth = s.id === state.selSugId ? 2 : 1.2;
+      ctx.setLineDash([3, 2]);
+      ctx.strokeRect(x1 + 0.5, y + 0.5, w - 1, ROW_H - 7);
+      ctx.setLineDash([]);
       ctx.lineWidth = 1;
     }
   }
@@ -1017,7 +1682,7 @@ function drawTimeline() {
 
 function onTimelineClick(e) {
   if (!hasVideo()) return;
-  const { cv, tw } = timelineGeom();
+  const { cv, tw, sugRow } = timelineGeom();
   const r = cv.getBoundingClientRect();
   const mx = e.clientX - r.left;
   const my = e.clientY - r.top;
@@ -1030,18 +1695,235 @@ function onTimelineClick(e) {
     if (near) t = near.t;
   } else {
     const row = Math.floor((my - RULER_H) / ROW_H);
+    const tol = (4 / tw) * video.duration;
+    if (row === sugRow) {
+      const hit = timelineSugs().find((s) => { const q = sugRange(s); return t >= q.start - tol && t <= q.end + tol; });
+      if (hit) { selectSuggestion(hit.id, true); return; }
+    }
     const c = state.project.categories[row];
     if (c) {
-      const tol = (4 / tw) * video.duration;
       const hit = state.project.events.find((ev) => ev.catId === c.id && t >= ev.start - tol && t <= ev.end + tol);
-      if (hit) { selectEvent(hit.id, true); scrollSelectedIntoView(); return; }
+      if (hit) { focusEventInList(hit.id); return; }
     }
   }
-  cancelQueue();
+  seekTo(t);
+}
+
+/** Selecciona un evento desde la timeline o el scrubber: salta y lo muestra en la lista. */
+function focusEventInList(id) {
+  selectEvent(id, true);
+  scrollSelectedIntoView();
+}
+
+/** Salto único usado por la timeline, el scrubber, los marcadores y los atajos. */
+function seekTo(t, { keepQueue = false } = {}) {
+  if (!hasVideo()) return;
+  if (!keepQueue) cancelQueue();
   stopReverse();
-  video.currentTime = t;
+  video.currentTime = clamp(t, 0, video.duration);
+  updateTime();
+  updateScrubber();
   drawTimeline();
 }
+
+/* ============================================================
+ * Scrubber del reproductor (barra tipo YouTube con marcadores)
+ * ============================================================ */
+const scrub = { drag: null, pending: null, marks: [], wasPlaying: false };
+const scrubEl = $('#scrubber');
+
+function scrubTime(clientX) {
+  const r = scrubEl.getBoundingClientRect();
+  return clamp((clientX - r.left) / Math.max(1, r.width), 0, 1) * (video.duration || 0);
+}
+
+/** Posición mostrada: la del arrastre en curso o la del video. */
+const scrubShownTime = () => (scrub.drag?.seeking ? scrub.drag.t : video.currentTime || 0);
+
+function updateScrubber() {
+  const dur = video.duration;
+  const ok = Number.isFinite(dur) && dur > 0;
+  scrubEl.classList.toggle('disabled', !ok);
+  const t = scrubShownTime();
+  const pct = ok ? clamp((t / dur) * 100, 0, 100) : 0;
+  $('#scrubFill').style.width = `${pct}%`;
+  $('#scrubThumb').style.left = `${pct}%`;
+  scrubEl.setAttribute('aria-valuemax', ok ? String(Math.round(dur)) : '0');
+  scrubEl.setAttribute('aria-valuenow', String(Math.round(t)));
+  scrubEl.setAttribute('aria-valuetext', `${fmt(t)} de ${fmt(dur)}`);
+  if (ok && video.buffered.length) {
+    // carga del archivo (el último tramo cargado alrededor de la posición actual)
+    let end = 0;
+    for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= t + 0.5) end = Math.max(end, video.buffered.end(i));
+    $('#scrubBuf').style.width = `${clamp((end / dur) * 100, 0, 100)}%`;
+  }
+}
+
+/** Marcadores: eventos (manuales y confirmados), sugerencias pendientes y dibujos. */
+function renderScrubberMarks() {
+  const lane = $('#scrubLane');
+  const dur = video.duration;
+  scrub.marks = [];
+  if (!Number.isFinite(dur) || dur <= 0) { lane.innerHTML = ''; return; }
+  const pct = (t) => clamp((t / dur) * 100, 0, 100);
+  let h = '';
+  for (const ev of state.project.events) {
+    const c = cat(ev.catId);
+    if (!c) continue;
+    const on = passesFilter(ev);
+    const cls = `sm ev${ev.source === 'tracker' ? ' auto' : ''}${on ? '' : ' off'}${ev.id === state.selectedId ? ' sel' : ''}`;
+    h += `<i class="${cls}" style="left:${pct(ev.start)}%;width:${Math.max(0, pct(ev.end) - pct(ev.start))}%;--c:${safeColor(c.color)}"></i>`;
+    scrub.marks.push({ type: 'ev', id: ev.id, t0: ev.start, t1: ev.end, prio: on ? 2 : 0 });
+  }
+  for (const s of timelineSugs()) {
+    const r = sugRange(s);
+    h += `<i class="sm sug${s.id === state.selSugId ? ' sel' : ''}" style="left:${pct(r.start)}%;width:${Math.max(0, pct(r.end) - pct(r.start))}%;--c:${SIT_KINDS[s.kind].color}"></i>`;
+    scrub.marks.push({ type: 'sug', id: s.id, t0: r.start, t1: r.end, prio: 1 });
+  }
+  for (const tl of teles()) {
+    h += `<i class="sm tele" style="left:${pct(tl.t)}%"></i>`;
+    scrub.marks.push({ type: 'tele', id: tl.id, t0: tl.t, t1: tl.t, prio: 3 });
+  }
+  lane.innerHTML = h;
+}
+
+/** Marcador bajo el puntero (solo en la franja de marcadores). */
+function scrubHit(e) {
+  const lane = $('#scrubLane').getBoundingClientRect();
+  if (e.clientY > lane.bottom + 1 || !scrub.marks.length) return null;
+  const r = scrubEl.getBoundingClientRect();
+  const t = scrubTime(e.clientX);
+  const tol = (5 / Math.max(1, r.width)) * video.duration;
+  let best = null;
+  let bestScore = Infinity;
+  for (const m of scrub.marks) {
+    if (t < m.t0 - tol || t > m.t1 + tol) continue;
+    // más cerca primero; a igual distancia, el de mayor prioridad (dibujos > eventos filtrados)
+    const d = t < m.t0 ? m.t0 - t : t > m.t1 ? t - m.t1 : 0;
+    const score = d * 1000 - m.prio - (m.t1 - m.t0 < 1 ? 0.5 : 0);
+    if (score < bestScore) { bestScore = score; best = m; }
+  }
+  return best;
+}
+
+function markInfo(m) {
+  if (m.type === 'ev') {
+    const ev = evById(m.id);
+    const c = ev && cat(ev.catId);
+    if (!ev) return '';
+    const ds = ev.descriptors.map(desc).filter(Boolean).slice(0, 4).map((d) => esc(d.name)).join(' · ');
+    return `<b><span class="ev-dot" style="--c:${safeColor(c?.color)}"></span>${esc(c?.name || '')}</b>`
+      + `<span class="tip-time">${fmt(ev.start)}–${fmt(ev.end)}</span>`
+      + `<span class="tip-src">${ev.source === 'tracker' ? '⚙ Detectado por el tracking · confirmado' : ev.source === 'xml' ? 'Importado (XML)' : 'Registrado a mano'}</span>`
+      + (ds ? `<span>${ds}</span>` : '') + (ev.note ? `<em>“${esc(ev.note)}”</em>` : '');
+  }
+  if (m.type === 'sug') {
+    const s = sugById(m.id);
+    if (!s) return '';
+    const r = sugRange(s);
+    return `<b><span class="ev-dot sug" style="--c:${SIT_KINDS[s.kind].color}"></span>${esc(s.label)}</b>`
+      + `<span class="tip-time">${fmt(r.t)}</span><span class="tip-src">Sugerencia del tracking · pendiente de validar · ${Math.round(s.conf * 100)}%</span>`
+      + (s.detail ? `<span>${esc(s.detail)}</span>` : '');
+  }
+  const tl = teleById(m.id);
+  if (!tl) return '';
+  const ev = tl.eventId && evById(tl.eventId);
+  return `<b>✏️ Dibujo · ❄ ${tl.duration} s</b><span class="tip-time">${fmtT(tl.t)}</span>`
+    + `<span class="tip-src">${ev ? `En ${esc(cat(ev.catId)?.name || 'evento')}` : 'Anotación libre'}</span>`;
+}
+
+function showScrubTip(e, m) {
+  const tip = $('#scrubTip');
+  const t = m ? (m.type === 'tele' ? m.t0 : m.t0) : scrubTime(e.clientX);
+  tip.innerHTML = m ? markInfo(m) : `<span class="tip-time">${fmt(t)}</span>`;
+  tip.classList.toggle('rich', !!m);
+  tip.classList.remove('hidden');
+  const r = scrubEl.getBoundingClientRect();
+  const x = clamp(e.clientX - r.left, tip.offsetWidth / 2, r.width - tip.offsetWidth / 2);
+  tip.style.left = `${x}px`;
+  $('#scrubHover').style.width = `${clamp(((e.clientX - r.left) / r.width) * 100, 0, 100)}%`;
+}
+
+function hideScrubTip() {
+  $('#scrubTip').classList.add('hidden');
+  $('#scrubHover').style.width = '0';
+}
+
+/** Pide un salto; si el video aún está saltando, se guarda y se aplica al terminar (arrastre fluido). */
+function scrubSeek(t) {
+  if (video.seeking) { scrub.pending = t; return; }
+  scrub.pending = null;
+  if (typeof video.fastSeek === 'function' && scrub.drag?.seeking) video.fastSeek(t);
+  else video.currentTime = t;
+}
+
+function beginScrubSeek(d) {
+  if (d.seeking) return;
+  d.seeking = true;
+  scrubEl.classList.add('dragging');
+  cancelQueue();
+  stopReverse();
+  endFreeze(false);
+  d.wasPlaying = !video.paused;
+  if (d.wasPlaying) video.pause();
+}
+
+function activateMark(m) {
+  if (m.type === 'ev') focusEventInList(m.id);
+  else if (m.type === 'sug') selectSuggestion(m.id, true);
+  else seekTo(m.t0);
+}
+
+scrubEl.addEventListener('pointerdown', (e) => {
+  if (!hasVideo() || e.button > 0) return;
+  e.preventDefault();
+  scrubEl.focus({ preventScroll: true });
+  scrubEl.setPointerCapture(e.pointerId);
+  const d = { x0: e.clientX, mark: scrubHit(e), t: scrubTime(e.clientX), seeking: false };
+  scrub.drag = d;
+  if (!d.mark) { beginScrubSeek(d); scrubSeek(d.t); updateScrubber(); updateTime(); }
+});
+scrubEl.addEventListener('pointermove', (e) => {
+  const d = scrub.drag;
+  if (!d) {
+    if (hasVideo()) showScrubTip(e, scrubHit(e));
+    return;
+  }
+  if (!d.seeking && Math.abs(e.clientX - d.x0) < 4) return; // aún es un clic sobre un marcador
+  beginScrubSeek(d);
+  d.t = scrubTime(e.clientX);
+  scrubSeek(d.t);
+  showScrubTip(e, null);
+  updateScrubber();
+  updateTime();
+  drawTimeline();
+});
+function endScrub(e, cancelled) {
+  const d = scrub.drag;
+  if (!d) return;
+  scrub.drag = null;
+  scrubEl.classList.remove('dragging');
+  if (!d.seeking) { if (d.mark && !cancelled) activateMark(d.mark); return; }
+  scrub.pending = null;
+  video.currentTime = d.t; // posición exacta al soltar
+  if (d.wasPlaying) video.play();
+  updateScrubber();
+  updateTime();
+  drawTimeline();
+  if (e && e.type === 'pointerup') showScrubTip(e, null);
+}
+scrubEl.addEventListener('pointerup', (e) => endScrub(e, false));
+scrubEl.addEventListener('pointercancel', (e) => endScrub(e, true));
+scrubEl.addEventListener('pointerleave', () => { if (!scrub.drag) hideScrubTip(); });
+scrubEl.addEventListener('keydown', (e) => {
+  // con el foco en la barra, Inicio/Fin van al principio y al final (las flechas ya saltan 5 s)
+  if (e.key === 'Home') { e.preventDefault(); seekTo(0); }
+  if (e.key === 'End') { e.preventDefault(); seekTo(video.duration); }
+});
+video.addEventListener('seeked', () => {
+  if (scrub.pending != null) { const t = scrub.pending; scrub.pending = null; video.currentTime = t; }
+});
+video.addEventListener('progress', updateScrubber);
 
 /* ============================================================
  * Dibujo sobre el video (telestración anclada al tiempo)
@@ -1059,11 +1941,31 @@ const TOOL_HINTS = {
   zone: 'Arrastra para marcar la zona',
 };
 
+/**
+ * Rectángulo que ocupa la imagen del video dentro de su contenedor (object-fit: contain).
+ * Los dibujos se guardan en 0–1 sobre ESTE rectángulo, no sobre el contenedor: así no se
+ * desplazan con las bandas negras al cambiar el tamaño de la ventana, en pantalla completa
+ * ni al exportar el video.
+ */
+function videoContentRect() {
+  const wrap = $('#videoWrap');
+  const W = wrap.clientWidth;
+  const H = wrap.clientHeight;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh || !W || !H) return { x: 0, y: 0, w: W, h: H };
+  const s = Math.min(W / vw, H / vh);
+  const w = vw * s;
+  const h = vh * s;
+  return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+}
+
 function sizeDrawCanvas() {
-  const r = dc.getBoundingClientRect();
+  const r = videoContentRect();
+  Object.assign(dc.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
   const dpr = window.devicePixelRatio || 1;
-  dc.width = Math.max(1, Math.round(r.width * dpr));
-  dc.height = Math.max(1, Math.round(r.height * dpr));
+  dc.width = Math.max(1, Math.round(r.w * dpr));
+  dc.height = Math.max(1, Math.round(r.h * dpr));
   redrawShapes();
 }
 
@@ -1205,16 +2107,19 @@ function drawSpotlightLayer(ctx, spots, W, H) {
   ctx.restore();
 }
 
+/** Dibuja una lista de trazos (foco incluido) en un contexto de W×H píxeles. Lo usa también la exportación. */
+function paintShapes(ctx, shapes, W, H, scale) {
+  const spots = shapes.filter((s) => s.tool === 'spotlight');
+  if (spots.length) drawSpotlightLayer(ctx, spots, W, H);
+  for (const s of shapes) drawShape(ctx, s, W, H, scale);
+}
+
 function redrawShapes() {
   const ctx = dc.getContext('2d');
   const W = dc.width;
   const H = dc.height;
-  const scale = window.devicePixelRatio || 1;
   ctx.clearRect(0, 0, W, H);
-  const all = state.drawing ? [...state.shapes, state.drawing] : state.shapes;
-  const spots = all.filter((s) => s.tool === 'spotlight');
-  if (spots.length) drawSpotlightLayer(ctx, spots, W, H);
-  for (const s of all) drawShape(ctx, s, W, H, scale);
+  paintShapes(ctx, state.drawing ? [...state.shapes, state.drawing] : state.shapes, W, H, window.devicePixelRatio || 1);
 }
 
 function normPoint(e) {
@@ -1401,17 +2306,26 @@ function startFreeze(tele) {
     video.currentTime = tele.t;
   }
   showTele(tele);
-  $('#freezeHud').classList.remove('hidden');
+  $('#freezeHud').classList.remove('hidden', 'held');
   const fill = $('#freezeFill');
   const step = () => {
     const f = state.freeze;
     if (!f) return;
-    const k = (performance.now() - f.t0) / f.dur;
+    const k = ((f.heldAt ?? performance.now()) - f.t0) / f.dur;
     fill.style.width = `${Math.min(100, k * 100)}%`;
     if (k >= 1) endFreeze(true);
     else f.raf = requestAnimationFrame(step);
   };
   step();
+}
+
+/** Detiene o reanuda la cuenta de la pausa táctica sin salir de ella (Espacio en la presentación). */
+function toggleFreezeHold() {
+  const f = state.freeze;
+  if (!f) return false;
+  if (f.heldAt != null) { f.t0 += performance.now() - f.heldAt; f.heldAt = null; } else f.heldAt = performance.now();
+  $('#freezeHud').classList.toggle('held', f.heldAt != null);
+  return true;
 }
 
 function endFreeze(resume) {
@@ -1422,6 +2336,9 @@ function endFreeze(resume) {
   if (resume) video.play();
 }
 
+/** En la presentación los Freeze Frames siempre se ejecutan. */
+const freezeOn = () => settings.autoFreeze || !!state.present;
+
 function checkTelestrations() {
   if (video.paused || state.freeze) return;
   const cur = video.currentTime;
@@ -1431,7 +2348,7 @@ function checkTelestrations() {
     const s = teleById(state.skipTele);
     if (!s || Math.abs(cur - s.t) > 0.25) state.skipTele = null;
   }
-  if (!settings.autoFreeze || prev == null || cur < prev || cur - prev > 1.5) return;
+  if (!freezeOn() || prev == null || cur < prev || cur - prev > 1.5) return;
   const hit = teles().find((t) => t.t > prev && t.t <= cur + 0.001 && t.id !== state.skipTele);
   if (hit) startFreeze(hit);
 }
@@ -1447,10 +2364,7 @@ function togglePlay() {
 
 function seekBy(d) {
   if (!hasVideo()) return;
-  cancelQueue();
-  stopReverse();
-  video.currentTime = Math.min(video.duration, Math.max(0, video.currentTime + d));
-  drawTimeline();
+  seekTo(video.currentTime + d);
 }
 
 function setRate(r) {
@@ -1482,6 +2396,7 @@ function startReverse(rate) {
     r.last = now;
     if (!video.seeking) video.currentTime = r.target;
     updateTime();
+    updateScrubber();
     drawTimeline();
     if (r.target <= 0) { stopReverse(); return; }
     r.raf = requestAnimationFrame(step);
@@ -1528,7 +2443,7 @@ function shuttleStop() {
 }
 
 function updateTime() {
-  $('#timeDisplay').textContent = `${fmt(video.currentTime)} / ${fmt(video.duration)}`;
+  $('#timeDisplay').textContent = `${fmt(scrubShownTime())} / ${fmt(video.duration)}`;
 }
 
 let rafId = null;
@@ -1536,6 +2451,7 @@ function tick() {
   checkClipEnd();
   checkTelestrations();
   updateTime();
+  updateScrubber();
   drawTimeline();
   rafId = video.paused ? null : requestAnimationFrame(tick);
 }
@@ -1566,6 +2482,8 @@ video.addEventListener('loadedmetadata', () => {
   $('#videoEmpty').classList.add('hidden');
   updateTime();
   sizeDrawCanvas();
+  renderScrubberMarks();
+  updateScrubber();
   drawTimeline();
   syncTeleAtTime();
 });
@@ -1591,6 +2509,7 @@ video.addEventListener('play', () => {
 video.addEventListener('pause', () => {
   $('#playBtn').textContent = '▶';
   updateTime();
+  updateScrubber();
   updateShuttle();
   drawTimeline();
 });
@@ -1599,8 +2518,8 @@ video.addEventListener('seeking', () => {
   state.skipTele = null;
   endFreeze(false);
 });
-video.addEventListener('seeked', () => { updateTime(); drawTimeline(); syncTeleAtTime(); });
-video.addEventListener('timeupdate', () => { if (video.paused) updateTime(); });
+video.addEventListener('seeked', () => { updateTime(); updateScrubber(); drawTimeline(); syncTeleAtTime(); });
+video.addEventListener('timeupdate', () => { if (video.paused) { updateTime(); updateScrubber(); } });
 video.addEventListener('ratechange', updateShuttle);
 
 /* ============================================================
@@ -1733,7 +2652,12 @@ function readJsonFile(file) {
 }
 
 function resetViewState() {
+  state.present = null;
   state.selectedId = null;
+  state.selSugId = null;
+  state.checked.clear();
+  state.sugChecked.clear();
+  state.sugCat = {};
   state.openDurations = {};
   state.filters = { mode: 'and', conds: [] };
   cancelQueue();
@@ -1876,6 +2800,7 @@ function savePanel() {
     .map((e) => ({ ...e, descriptors: e.descriptors.filter((id) => descIds.has(id)) }));
   const evIds = new Set(state.project.events.map((e) => e.id));
   for (const t of teles()) if (t.eventId && !evIds.has(t.eventId)) t.eventId = null;
+  pruneRefs();
   for (const id of Object.keys(state.openDurations)) if (!catIds.has(id)) delete state.openDurations[id];
   if (state.selectedId && !selectedEvent()) state.selectedId = null;
   $('#panelDialog').close();
@@ -1890,10 +2815,29 @@ $('#openVideoBtn').addEventListener('click', pickVideo);
 $('#reconnectBtn').addEventListener('click', reconnect);
 $('#videoInput').addEventListener('change', (e) => { openVideoFile(e.target.files[0]); e.target.value = ''; });
 $('#projectInput').addEventListener('change', (e) => { openProjectFile(e.target.files[0]); e.target.value = ''; });
-$('#saveProjectBtn').addEventListener('click', saveProjectFile);
-$('#exportCsvBtn').addEventListener('click', exportCsv);
+$('#projectBtn').addEventListener('click', (e) => {
+  openMenu(e.currentTarget, [
+    { label: 'Guardar proyecto', hint: '.json de respaldo', onClick: saveProjectFile },
+    { label: 'Abrir proyecto…', hint: '.json guardado', onClick: () => $('#projectInput').click() },
+    { sep: true },
+    { label: 'Nuevo partido…', hint: 'con el mismo panel', onClick: newMatch },
+    { label: 'Editar panel…', hint: 'eventos y descriptores', onClick: openPanelEditor },
+  ]);
+});
+$('#exchangeBtn').addEventListener('click', (e) => {
+  const n = state.project.events.length;
+  openMenu(e.currentTarget, [
+    { title: 'Exportar' },
+    { label: 'Tabla CSV (Excel)', hint: `${n} eventos`, disabled: !n, onClick: exportCsv },
+    { label: 'XML de Hudl Sportscode', hint: `${n} instancias`, disabled: !n, onClick: () => exportSportscode() },
+    { sep: true },
+    { title: 'Importar' },
+    { label: 'XML de Hudl Sportscode…', hint: 'se añade a este partido', onClick: () => $('#xmlInput').click() },
+  ]);
+});
+$('#xmlInput').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importSportscodeFile(f); });
 $('#helpBtn').addEventListener('click', () => $('#helpDialog').showModal());
-$('#newProjectBtn').addEventListener('click', () => {
+function newMatch() {
   if (state.project.events.length &&
     !confirm('¿Empezar un partido nuevo con el mismo panel? Los eventos y dibujos actuales se borrarán de aquí (guarda el proyecto antes si lo necesitas).')) return;
   resetViewState();
@@ -1902,7 +2846,7 @@ $('#newProjectBtn').addEventListener('click', () => {
   if (state.videoHandle) rememberHandle(state.videoHandle);
   $('#projectName').value = state.project.name;
   commit();
-});
+}
 $('#projectName').addEventListener('input', (e) => { state.project.name = e.target.value; save(); });
 
 $('#playBtn').addEventListener('click', togglePlay);
@@ -1934,7 +2878,70 @@ $('#freezeToggle').addEventListener('click', () => {
 $('#prevClip').addEventListener('click', () => stepClip(-1));
 $('#nextClip').addEventListener('click', () => stepClip(1));
 $('#stopClips').addEventListener('click', stopQueue);
-$('#playFilteredBtn').addEventListener('click', () => playQueue(filteredEvents().map((e) => e.id)));
+$('#playFilteredBtn').addEventListener('click', () => playQueue(filteredEvents().map((e) => e.id), filterName()));
+$('#toPlaylistBtn').addEventListener('click', (e) => {
+  const ids = filteredEvents().map((ev) => ev.id);
+  openPlaylistMenu(e.currentTarget, () => ids, state.filters.conds.length ? filterName() : '');
+});
+$('#checkedToPl').addEventListener('click', (e) => {
+  openPlaylistMenu(e.currentTarget, () => [...state.checked], '');
+});
+$('#checkedClear').addEventListener('click', () => { state.checked.clear(); renderEventList(); });
+$('#checkedAll').addEventListener('click', () => { for (const ev of filteredEvents()) state.checked.add(ev.id); renderEventList(); });
+
+// Espacios de trabajo y sus vistas
+$('.ws-nav').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-ws]');
+  if (b) showWorkspace(b.dataset.ws);
+});
+$('#trackViews').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-view]');
+  if (b) setTrackView(b.dataset.view);
+});
+$('#anaMode').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-tab]');
+  if (b) showTab(b.dataset.tab);
+});
+$('#anaFilter').addEventListener('click', (e) => {
+  const a = e.target.closest('[data-a]')?.dataset.a;
+  if (!a) return;
+  e.preventDefault();
+  if (a === 'clear') { state.filters.conds = []; refreshFiltered(); } else showTab('list');
+});
+onRender((why) => { if (why === 'all' || why === 'filter') renderAnaFilter(); });
+$('#sugKinds').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-k]');
+  if (!b) return;
+  const k = b.dataset.k;
+  if (state.sugFilter.kinds.has(k)) state.sugFilter.kinds.delete(k); else state.sugFilter.kinds.add(k);
+  renderSuggestions();
+});
+$('#sugStatus').addEventListener('change', (e) => { state.sugFilter.status = e.target.value; renderSuggestions(); });
+$('#sugAll').addEventListener('change', (e) => {
+  for (const s of visibleSugs()) { if (e.target.checked) state.sugChecked.add(s.id); else state.sugChecked.delete(s.id); }
+  renderSuggestions();
+});
+$('#sugAccept').addEventListener('click', () => {
+  const made = acceptMany([...state.sugChecked]);
+  state.sugChecked.clear();
+  commit();
+  if (made.length) toast(`${made.length} evento${made.length === 1 ? '' : 's'} creado${made.length === 1 ? '' : 's'} desde el tracking`);
+});
+$('#sugReject').addEventListener('click', () => {
+  let n = 0;
+  for (const id of state.sugChecked) { const s = sugById(id); if (s && s.status === 'pending') { s.status = 'rejected'; n++; } }
+  state.sugChecked.clear();
+  commit();
+  toast(`${n} sugerencia${n === 1 ? '' : 's'} descartada${n === 1 ? '' : 's'}`);
+});
+$('#sugToPl').addEventListener('click', (e) => {
+  const ids = [...state.sugChecked];
+  const kinds = new Set(ids.map((id) => sugById(id)?.kind).filter(Boolean));
+  const name = kinds.size === 1 ? `${SIT_KINDS[[...kinds][0]].label}` : '';
+  // al elegir la playlist, las sugerencias marcadas se aceptan (crean su evento) y se añaden
+  openPlaylistMenu(e.currentTarget, () => { const evs = acceptMany(ids); state.sugChecked.clear(); return evs.map((ev) => ev.id); }, name);
+});
+$('#sugDetect').addEventListener('click', () => { if (typeof trackingDetect === 'function') trackingDetect(); });
 
 $('#timeline').addEventListener('click', onTimelineClick);
 
@@ -1963,11 +2970,13 @@ $('#mapMode').addEventListener('click', (e) => {
 $('#mapSource').addEventListener('change', (e) => { settings.mapSource = e.target.value; saveSettings(); renderMap(); });
 $('#bigPitch').addEventListener('click', (e) => {
   const g = e.target.closest('[data-id]');
-  if (g) { selectEvent(g.dataset.id, true); scrollSelectedIntoView(); }
+  if (g) { selectEvent(g.dataset.id, true); scrollSelectedIntoView(); return; }
+  const sg = e.target.closest('[data-sug]');
+  if (sg) selectSuggestion(sg.dataset.sug, true, false);
 });
+$('#mapSug').addEventListener('change', (e) => { settings.mapSug = e.target.checked; saveSettings(); renderMap(); });
 
 // Pestañas y filtros
-$$('.tab').forEach((t) => t.addEventListener('click', () => showTab(t.dataset.tab)));
 $('#filterAdd').addEventListener('change', (e) => {
   const v = e.target.value;
   e.target.value = '';
@@ -2062,8 +3071,9 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   if ($('dialog[open]')) return;
   if (/\.json$/i.test(file.name) || file.type === 'application/json') { openProjectFile(file); return; }
+  if (/\.xml$/i.test(file.name) && typeof importSportscodeFile === 'function') { importSportscodeFile(file); return; }
   if (!file.type.startsWith('video/') && !/\.(mp4|m4v|mov|webm|mkv|avi|ogv)$/i.test(file.name)) {
-    toast('Arrastra un video o un proyecto .json');
+    toast('Arrastra un video, un proyecto .json o un XML de Sportscode');
     return;
   }
   // El "handle" hay que pedirlo antes de cualquier espera, o el navegador lo descarta.
@@ -2078,6 +3088,9 @@ window.addEventListener('drop', (e) => {
 // Atajos de teclado
 document.addEventListener('keydown', (e) => {
   if ($('dialog[open]')) return;
+  if (menuEl && e.key === 'Escape') { closeMenu(); return; }
+  // Modo presentación: ← / → cambian de clip, Espacio pausa/reanuda, Esc sale
+  if (state.present && typeof presentationKey === 'function') { presentationKey(e); return; }
   if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
@@ -2115,6 +3128,7 @@ document.addEventListener('keydown', (e) => {
 
 // Ajustes de tamaño
 new ResizeObserver(() => { sizeDrawCanvas(); drawTimeline(); }).observe($('#videoWrap'));
+window.addEventListener('scroll', (e) => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }, true);
 window.addEventListener('resize', drawTimeline);
 
 /* ============================================================
@@ -2129,6 +3143,8 @@ save(); // guarda el id y el formato nuevo si el proyecto venía de la versión 
 updateTeleUI();
 renderAll();
 checkReconnect();
+// abre el último espacio de trabajo cuando ya cargaron tracking.js y playlists.js
+document.addEventListener('DOMContentLoaded', () => showTab(settings.ws || 'list'));
 
 /* ============================================================
  * Programa de escritorio: versión y actualizaciones automáticas

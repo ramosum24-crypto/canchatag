@@ -17,8 +17,18 @@ Luego pulsa **Abrir video** y elige el archivo del partido, o **arrástralo** a 
 > El video **no se copia ni se sube** a ningún lado: se reproduce desde tu computadora.
 > Al volver a abrir el programa aparece **↻ Reconectar último video**, que lo carga con un clic. Si ya hay permiso, el video se carga solo.
 
+## Cómo está organizada la pantalla
+- **A la izquierda, siempre fijo:** el video, su barra de reproducción con los marcadores, los controles, las herramientas de dibujo y la línea de tiempo.
+- **A la derecha, un espacio de trabajo a la vez** (se elige arriba):
+  - **Etiquetar**: panel de eventos y descriptores, mini-cancha y lista de eventos con sus filtros.
+  - **Tracking**: datos de posiciones. Tres vistas: *En vivo* (cancha 2D), *Estructura* (formación y líneas de cada equipo) y *Situaciones* (momentos propuestos para validar).
+  - **Análisis**: matriz y mapa de los eventos filtrados.
+  - **Playlists**: presentaciones, modo pantalla completa y exportación de video.
+- Las teclas de los eventos funcionan desde cualquier espacio: puedes etiquetar mirando la cancha 2D.
+- Arriba: **Abrir video**, **Proyecto** (guardar, abrir, nuevo partido, editar panel), **Importar / Exportar** y **?** (ayuda).
+
 ## Flujo de trabajo
-1. **Etiqueta**: reproduce el video y, cuando pase algo, pulsa un botón de **evento** (por ejemplo "Pérdida") o su tecla (`R`).
+1. **Etiqueta** (espacio Etiquetar): reproduce el video y, cuando pase algo, pulsa un botón de **evento** (por ejemplo "Pérdida") o su tecla (`R`).
    - El clip guarda unos segundos **antes** y **después** del clic. Se configuran en *Editar panel*.
    - En modo **duración** (⏱) pulsas una vez al empezar y otra al terminar. Sirve, por ejemplo, para la posesión.
 2. **Describe**: el evento recién creado queda seleccionado. Pulsa sus **descriptores**: zona, carril, resultado o jugadora.
@@ -31,15 +41,25 @@ Luego pulsa **Abrir video** y elige el archivo del partido, o **arrástralo** a 
    - Herramientas: lápiz, flecha, **flecha curva** (arrastra, mueve para curvar, clic para fijar), línea, **línea conectada** (clic en cada punto, doble clic o Enter para terminar), círculo, **foco** (oscurece todo menos la jugadora) y zona.
    - Para editar o borrar un dibujo, haz clic en su marcador ▼ y usa ↶ o *Limpiar*.
 5. **Revisa**:
-   - En la **línea de tiempo**, cada fila es un tipo de evento. Haz clic para saltar a esa jugada.
-   - La **lista de eventos** tiene filtros combinados: añade varias condiciones (evento, descriptores, "con ubicación", "con dibujo") y elige **Todas (Y)** o **Alguna (O)**. En modo Y, los tipos de evento elegidos se suman entre sí, porque un evento solo tiene un tipo.
+   - La **barra de reproducción** (bajo el video) funciona como la de YouTube: clic para saltar, arrastra para recorrer. Encima tiene una franja con los **marcadores** de todo el partido, con el color de cada evento:
+     barra llena = evento registrado a mano · barra punteada = evento del tracking ya confirmado · barra hueca con borde discontinuo = sugerencia del tracking pendiente · ▼ amarillo = dibujo.
+     Pasa el ratón por un marcador para ver su información; haz clic para ir a él.
+   - En la **línea de tiempo**, cada fila es un tipo de evento (la última, *Sugerencias*, muestra las del tracking). Haz clic para saltar a esa jugada.
+   - La **lista de eventos** tiene filtros combinados: añade varias condiciones (evento, descriptores, "con ubicación", "con dibujo", "detectado por el tracking", "registrado a mano", "en alguna playlist") y elige **Todas (Y)** o **Alguna (O)**. En modo Y, los tipos de evento elegidos se suman entre sí, porque un evento solo tiene un tipo.
+   - Marca varios eventos con su casilla para enviarlos juntos a una playlist.
    - La **matriz** cuenta eventos × descriptores. Haz clic en un número para filtrar esos clips.
-   - El **mapa** muestra los eventos filtrados como puntos y flechas (por color de evento) o como **mapa de calor** del origen o del destino.
-6. **Presenta**: pulsa **▶ Ver clips filtrados** para reproducir seguidos todos los clips del filtro, con sus pausas tácticas.
-7. **Guarda**:
+   - El **mapa** muestra los eventos filtrados como puntos y flechas (por color de evento) o como **mapa de calor** del origen, del destino o del **movimiento** (con tracking: por dónde se movió tu equipo durante los clips filtrados). Los eventos del tracking dibujan además la trayectoria del balón, y las sugerencias pendientes aparecen huecas (casilla *Sugerencias*).
+6. **Presenta** (espacio **Playlists**):
+   - Crea playlists por partido ("Salida de balón", "Rival - Balón parado", "Individual #9"…) con el botón **＋▤** de cada evento, con **Enviar filtrados a Playlist** o con los eventos marcados.
+   - Abre una playlist para **reordenar** sus clips (arrastra el asa ⋮⋮ o usa ▲ ▼) y escribir una **nota táctica** en cada uno. La nota aparece como cintillo durante la reproducción.
+   - **⛶ Presentar** reproduce la playlist a pantalla completa, con pausas tácticas, dibujos y notas. `←` / `→` cambian de clip, `Espacio` pausa y reanuda (también durante una pausa táctica), `Esc` vuelve al listado.
+   - **▶ Ver clips filtrados**, en Etiquetar, sigue reproduciendo seguidos todos los clips del filtro.
+7. **Guarda y comparte**:
    - El análisis se guarda **automáticamente** en el navegador.
-   - **Guardar proyecto** descarga un `.json` de respaldo (incluye ubicaciones y dibujos). Los `.json` de la versión anterior se abren sin problema.
-   - **Exportar CSV** genera una tabla para Excel, con separador `;`, coordenadas X/Y y número de dibujos.
+   - **Proyecto › Guardar proyecto** descarga un `.json` de respaldo (incluye ubicaciones, dibujos, playlists y sugerencias). Los `.json` de versiones anteriores se abren sin problema.
+   - **Importar / Exportar** › **Exportar CSV** genera una tabla para Excel, con separador `;`, coordenadas X/Y y número de dibujos.
+   - **Importar / Exportar** › **XML Sportscode** exporta los eventos al formato de intercambio de Hudl Sportscode; **Importar XML** los trae de vuelta o desde otro programa (ver más abajo).
+   - **⤓ Exportar video**, en una playlist, genera un video con los clips, los dibujos, las pausas tácticas y las notas ya incrustados.
 
 ## Atajos de teclado
 | Tecla | Acción |
@@ -54,12 +74,15 @@ Luego pulsa **Abrir video** y elige el archivo del partido, o **arrástralo** a 
 | 1 a 6, Z, X | Descriptores de zona, carril y resultado |
 | Enter | Terminar la línea conectada o fijar la flecha curva |
 | Supr | Borrar el evento seleccionado (o el dibujo, si estás dibujando) |
-| Esc | Cancelar el trazo / salir del modo dibujo |
+| Esc | Cancelar el trazo / salir del modo dibujo / cerrar un menú |
+| Inicio / Fin (con la barra de reproducción enfocada) | Ir al principio / al final del video |
+
+**En el modo presentación:** `←` / `→` clip anterior / siguiente · `Espacio` pausa / reanuda · `Inicio` primer clip · `Esc` salir.
 
 J, K y L están reservadas: no se pueden asignar a eventos ni descriptores.
 
 ## Personalizar el panel
-En **Editar panel** puedes:
+En **✎ Editar panel** (espacio Etiquetar, o *Proyecto › Editar panel*) puedes:
 - Crear, renombrar o quitar eventos y descriptores.
 - Cambiar colores, teclas y segundos antes y después.
 - Usar **Exportar panel** e **Importar panel** para compartir la misma plantilla con todo el cuerpo técnico.
@@ -71,16 +94,19 @@ La plantilla inicial incluye estos elementos:
 El autocompletado de zona y carril reconoce grupos llamados "Zona"/"Tercio" y "Carril"/"Pasillo"/"Banda", con nombres como *Defensiva / Inicio*, *Media / Creación* y *Ofensiva / Finalización*, o *Izquierdo / Central / Derecho*.
 
 ## Tracking (posiciones de todas las jugadoras)
-El botón **Tracking** abre datos de posiciones y muestra una cancha 2D debajo del video, sincronizada con él. Acepta:
+**Qué es:** las posiciones (x, y) en metros de las 22 jugadoras y del balón, varias veces por segundo. TROPSIQ **no las saca del video**: las lee de archivos que generan sistemas de seguimiento y las sincroniza con tu video. Con eso dibuja la cancha 2D, mide la forma y la estructura de cada equipo y propone situaciones.
+
+En el espacio **Tracking**, **Abrir datos de tracking** acepta:
 - **Una carpeta de [pitch-replay](https://github.com/ramosum24-crypto/pitch-replay)** con `match.json` y `frames.parquet` (y `view.parquet` si existe).
 - **Los dos CSV de tracking de Metrica** (`..._RawTrackingData_Home_Team.csv` y `..._Away_Team.csv`), como los datos abiertos de muestra de Metrica Sports.
 
 También puedes arrastrar la carpeta o los archivos a la ventana.
 
-**Sincronizar:** pausa el video justo en el saque inicial y pulsa **⚽ El saque inicial es ahora**. Afina con −1 s, −1 fot., +1 fot. y +1 s, o escribe el desfase en segundos (el segundo del video donde empieza el tracking). Sin video, usa la barra para recorrer el tracking.
+**Sincronizar** (sección *Sincronía con el video*, abierta mientras no sincronices): pausa el video justo en el saque inicial y pulsa **⚽ El saque inicial es ahora**. Afina con −1 s, −1 fot., +1 fot. y +1 s, o escribe el desfase en segundos (el segundo del video donde empieza el tracking). Sin video, usa la barra para recorrer el tracking.
 
-**Qué muestra:**
+**Qué muestra la vista En vivo:**
 - **Forma**: el polígono que encierra a cada equipo (sin la arquera), con su ancho, largo y área.
+- **Estructura**: las líneas de cada equipo (defensa, medio, ataque) y su formación, con la posición media de ±2 s para que no tiemble.
 - **Línea defensiva**: la jugadora más retrasada, y su altura desde la propia línea de fondo.
 - **Espacios**: qué equipo llega antes a cada metro cuadrado de la cancha.
 - **Estelas** de los últimos 2 s y etiquetas con dorsal o km/h (en naranja los sprints, más de 25 km/h).
@@ -93,22 +119,65 @@ Elige en **Nuestro equipo** cuál es el tuyo. Si la dirección de ataque sale al
 
 Los cálculos siguen las reglas de pitch-replay: solo cuentan las posiciones observadas y los fotogramas donde la cámara ve la cancha. Posesión y pases son estimaciones por cercanía al balón (2,5 m). El proyecto guarda la sincronía y tu equipo, pero no los datos: al reabrir el partido, vuelve a abrir el tracking.
 
-## Formato del proyecto (.json, versión 2)
+### Estructura del equipo
+La vista **Estructura** resume cómo se ordenó cada equipo en un tramo:
+- **Tramo**: alrededor del instante actual (±5 s, se actualiza al reproducir), el evento seleccionado, los eventos filtrados o el partido completo.
+- **Fase**: *Todo*, *Con balón* o *Sin balón*, desde el punto de vista de tu equipo (por ejemplo, tu estructura defensiva frente a la ofensiva del rival). La posesión se arrastra hasta 3 s entre toques.
+- Dibuja la **posición media** de cada jugadora (la arquera, hueca), las **líneas** que forman y la **formación** (4-3-3, 4-2-3-1, 3-5-2…). Tu equipo siempre ataca hacia la derecha; las líneas discontinuas marcan la altura de cada una de tus líneas y abajo se lee la distancia entre ellas.
+- Tabla para ambos equipos: **formación**, **altura del bloque** (bajo, medio o alto, desde su portería), **largo**, **ancho**, **distancia entre líneas** y **área**.
+
+Cómo se calcula: se promedian las posiciones en cámara (5 veces por segundo); cuenta cada jugadora que aparece en al menos el 30 % del tramo. La más retrasada es la arquera si está a menos de 22 m de su portería y 5 m por detrás de la siguiente. El resto se agrupa por profundidad en 3 líneas, o en 4 si eso separa claramente mejor. En tramos muy cortos o con muchas jugadoras fuera de cámara, la formación es orientativa.
+
+Con el tracking abierto, la **mini-cancha** muestra a las jugadoras en el instante del video, y al seleccionar un evento del tracking se resalta su protagonista y la trayectoria del balón.
+
+### Detección de situaciones (sugerencias)
+**🔍 Detectar situaciones** recorre todo el tracking y propone momentos que pueden interesar. Son **sugerencias**: nunca se convierten en eventos sin que las aceptes.
+
+| Situación | Cómo se detecta |
+|---|---|
+| Transición ofensiva / defensiva | Cambio de posesión estimada (balón a ≤ 2,5 m) que se mantiene. Indica cuántos metros avanzó el balón después; "rápida" si fueron 25 m o más |
+| Llegada a último tercio | El equipo con el balón entra en el último tercio (necesita conocer la dirección de ataque) |
+| Presión alta | El rival tiene el balón en su campo y hay 3 o más de las nuestras a menos de 12 m durante al menos 1,2 s; indica si se recuperó en los 5 s siguientes (necesita la dirección de ataque) |
+| Superioridad / inferioridad junto al balón | Diferencia de 2 o más jugadoras a menos de 15 m del balón durante al menos 2 s |
+| Sprint | Una jugadora de tu equipo a más de 7 m/s durante al menos 1 s |
+
+Revisa las sugerencias en **Tracking › Situaciones** (el número sobre *Tracking* son las pendientes): filtra por tipo, elige con qué evento del panel se guardan (o **＋ Crear** uno nuevo), y pulsa **✓ Aceptar**, **✕** para descartar o **▶** para ver el momento. Al aceptar se crea un evento normal (marcado ⚙ Auto) con su nota, ubicación, zona, carril y la jugadora si se conoce. Las descartadas se pueden recuperar con ↺. Al volver a detectar, se conservan las que ya aceptaste o descartaste.
+
+Las detecciones son **reglas sencillas** sobre posiciones, no visión artificial, y su "confianza" es orientativa. No detecta ocupación de espacios a nivel de partido completo ni dibuja sobre la imagen del video (para eso haría falta calibrar la cámara).
+
+## Intercambio con Sportscode (XML)
+Se usa la estructura `<file><ALL_INSTANCES><instance>` con `ID`, `start`, `end` (segundos), `code`, `label` (`group` + `text`) y `free_text`, más `pos_x` / `pos_y` y los colores en `<ROWS>`.
+- Evento → `code` · Descriptor → `label/text` · Grupo de descriptores → `label/group` · Nota → `free_text`.
+- Datos propios de TROPSIQ (destino de la ubicación, origen "tracking") van como etiquetas del grupo `TROPSIQ`, para que no se pierdan en el viaje de ida y vuelta.
+- Al importar se valida el archivo y se muestra un resumen antes de añadir nada: instancias válidas, las que ya existían (mismo evento y mismos tiempos) y los eventos o descriptores nuevos que se crearán en el panel. Las etiquetas sin grupo van a un grupo "Etiquetas". El `ID` original se conserva en el evento.
+
+## Exportar video
+**⤓ Exportar video** reproduce la playlist en segundo plano y la graba con los dibujos, las pausas tácticas (con su duración real) y las notas. Una barra muestra el progreso y se puede cancelar.
+- Se graba **en tiempo real**: una playlist de 5 minutos tarda unos 5 minutos. Si minimizas la ventana, la grabación se pausa y sigue al volver.
+- El formato depende del navegador: **MP4 (H.264)** si lo permite (Chrome y Edge recientes, y el programa de escritorio) y, si no, **WebM (VP9)**. El nombre del archivo y el aviso final indican siempre el formato real.
+
+## Formato del proyecto (.json, versión 3)
 - `events[].loc`: `{ x, y }` o `{ x, y, x2, y2 }`, de 0 a 100, con el ataque hacia la derecha.
-- `telestrations[]`: `{ id, t, duration, eventId, shapes }`. `t` es el segundo exacto; `eventId` es `null` si es una anotación libre.
+- `events[].source`: `manual`, `tracker` (sugerencia aceptada) o `xml` (importado). `events[].track`: tipo de situación, jugadora y trayectoria del balón, si viene del tracking. `events[].extId`: el `ID` de Sportscode, si se importó.
+- `telestrations[]`: `{ id, t, duration, eventId, shapes }`. `t` es el segundo exacto; `eventId` es `null` si es una anotación libre. Desde esta versión los dibujos se guardan respecto a la imagen del video (no a la ventana), así que no se descuadran al cambiar el tamaño.
+- `playlists[]`: `{ id, name, items: [{ id, eventId, note }] }`, en el orden de reproducción.
+- `suggestions[]`: detecciones del tracking con su estado (`pending`, `accepted`, `rejected`). Sus tiempos se guardan en segundos del tracking, así que siguen bien colocadas si cambias la sincronía.
 - `id`: identifica el proyecto para reconectar su video.
 - `tracking`: `{ key, label, offset, team, flip }` o `null`. Solo la sincronía y los ajustes, no las posiciones.
 
 ## Límites de esta versión
 - Solo un video por proyecto y una cámara a la vez.
-- No exporta los clips como video. Para eso necesitas una herramienta como ffmpeg o un programa de edición, usando los tiempos del CSV.
+- La exportación de video es en tiempo real y no permite elegir calidad (se ajusta sola al tamaño del video, hasta 1080p).
+- Los dibujos hechos con versiones anteriores sobre un video con franjas negras pueden verse algo desplazados: se guardaban respecto a la ventana.
 - Retroceder con J depende de lo rápido que el navegador salte por el video: en archivos con pocos fotogramas clave puede verse a saltos.
 - La reconexión del video solo funciona en Chrome y Edge. En Firefox hay que volver a abrir el archivo.
-- Los datos del navegador se pierden si borras los datos de navegación. Por eso conviene usar **Guardar proyecto** después de cada partido.
+- Los datos del navegador se pierden si borras los datos de navegación. Por eso conviene usar **Proyecto › Guardar proyecto** después de cada partido.
 
 ## Archivos
 - `src/index.html`, `src/styles.css`, `src/app.js`: la aplicación (interfaz, diseño y lógica).
-- `src/tracking.js`: tracking, cancha 2D y estadísticas (adaptadas de pitch-replay, MIT).
+- `src/tracking.js`: tracking, cancha 2D, estadísticas (adaptadas de pitch-replay, MIT) y detección de situaciones.
+- `src/playlists.js`: playlists, modo presentación y exportación de video.
+- `src/sportscode.js`: importación y exportación de XML de Sportscode.
 - `src/vendor/hyparquet.js`: lector de archivos `.parquet` (hyparquet, MIT).
 - `src/assets/`: logo de TROPSIQ (isotipo principal y versión reducida).
 - `src-tauri/`: el programa de escritorio (Tauri): configuración, icono y actualizador.
