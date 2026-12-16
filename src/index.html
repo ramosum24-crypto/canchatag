@@ -278,6 +278,7 @@
               <option value="event">Evento seleccionado</option>
               <option value="filtered">Eventos filtrados</option>
               <option value="match">Partido completo</option>
+              <option value="segment" hidden>Tramo elegido en la evolución</option>
             </select>
           </label>
           <div class="seg" id="shapePhase" title="Desde el punto de vista de nuestro equipo">
@@ -289,6 +290,29 @@
         </div>
         <canvas id="shapeCanvas" aria-label="Estructura media de los equipos"></canvas>
         <div id="shapeStats"></div>
+        <section class="evo" id="evoBox" aria-labelledby="evoTitle">
+          <div class="evo-head">
+            <h3 class="ws-h" id="evoTitle">Evolución en el partido</h3>
+            <label class="small">Medida
+              <select id="evoMetric">
+                <option value="block">Altura del bloque</option>
+                <option value="length">Largo</option>
+                <option value="width">Ancho</option>
+                <option value="gap">Distancia entre líneas</option>
+                <option value="area">Área</option>
+              </select>
+            </label>
+            <label class="small">Tramos
+              <select id="evoSize">
+                <option value="3">3 min</option>
+                <option value="5">5 min</option>
+                <option value="10">10 min</option>
+              </select>
+            </label>
+          </div>
+          <canvas id="evoCanvas" aria-label="Evolución de la estructura de los equipos a lo largo del partido"></canvas>
+          <p class="muted small" id="evoInfo" aria-live="polite"></p>
+        </section>
       </div>
 
       <div class="trk-view hidden" id="tv-sug">
@@ -429,7 +453,7 @@
       <li>Abre el video del partido (o arrástralo a la ventana).</li>
       <li><b>Etiquetar</b>: pulsa un <b>evento</b> (o su tecla) cuando ocurra la jugada, añade <b>descriptores</b> y marca en la <b>mini-cancha</b> dónde pasó. Debajo está la lista con sus filtros.</li>
       <li>Pausa y <b>dibuja</b>: cada dibujo queda anclado a ese instante. Al reproducir, el video se congela unos segundos para mostrarlo.</li>
-      <li><b>Tracking</b>: abre los datos de posiciones y sincronízalos. <i>En vivo</i> muestra la cancha 2D, <i>Estructura</i> la formación y las líneas de cada equipo, y <i>Situaciones</i> propone momentos para que los aceptes o descartes.</li>
+      <li><b>Tracking</b>: abre los datos de posiciones y sincronízalos. <i>En vivo</i> muestra la cancha 2D, <i>Estructura</i> la formación y las líneas de cada equipo, con su <i>evolución en el partido</i> por tramos de minutos, y <i>Situaciones</i> propone momentos para que los aceptes o descartes.</li>
       <li><b>Análisis</b>: matriz y mapas de los eventos filtrados.</li>
       <li><b>Playlists</b>: arma presentaciones con notas tácticas y pulsa <b>Presentar</b> o <b>Exportar video</b>.</li>
       <li><b>Proyecto</b> guarda un respaldo; <b>Importar / Exportar</b> genera CSV (Excel) y XML (Hudl Sportscode).</li>

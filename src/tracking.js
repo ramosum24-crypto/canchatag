@@ -1181,6 +1181,10 @@ function shapeRanges(d) {
     if (!evs.length) return { ranges: [], label: '', empty: 'No hay eventos con el filtro actual.' };
     return { ranges: evs.map((ev) => [toF(ev.start), toF(ev.end)]), label: `${evs.length} evento${evs.length === 1 ? '' : 's'} (${filterName()})` };
   }
+  if (shp.range === 'segment') {
+    if (!evo.sel) return { ranges: [], label: '', empty: 'Haz clic en un tramo de la gráfica de evolución.' };
+    return { ranges: [[evo.sel.a, evo.sel.b]], label: `los minutos ${evo.sel.label}` };
+  }
   const t = trackingTime();
   if (t == null) return { ranges: [], label: '', empty: 'Sin datos en este instante.' };
   const f = Math.round(t * d.fps);
@@ -1196,7 +1200,8 @@ function renderShape(force) {
   const f = currentFrame();
   const bucket = shp.range === 'window' ? Math.round((f ?? -1) / Math.max(1, d.fps / 2)) : '';
   const key = [shp.range, shp.phase, shp.rival, bucket, cv.clientWidth, state.selectedId, JSON.stringify(state.filters), JSON.stringify(cfg()),
-    shp.range === 'filtered' ? state.project.events.length : ''].join('|');
+    shp.range === 'filtered' ? state.project.events.length : '', evo.sel?.a, evo.sel?.b].join('|');
+  renderEvolution(force);
   if (!force && key === shp.lastKey) return;
   shp.lastKey = key;
 
@@ -1289,6 +1294,357 @@ function renderShape(force) {
     + `${d.dirSource === 'desconocida' ? ' <b>Dirección de ataque desconocida:</b> la orientación puede salir invertida.' : ''}`
     + ' La formación se deduce agrupando a las jugadoras por profundidad; en tramos cortos o con muchas jugadoras fuera de cámara es orientativa.</p>';
   $('#shapeStats').innerHTML = h;
+}
+
+/* ============================================================
+ * Evolución en el partido: la estructura de cada equipo tramo a tramo
+ *
+ * Se parte cada periodo en tramos de 3, 5 o 10 minutos y en cada uno se calcula lo
+ * mismo que en la vista Estructura (structureOf). La gráfica muestra una medida a lo
+ * largo del partido y, debajo, la formación de cada equipo con los cambios marcados.
+ * Clic en un tramo: el video salta a ese minuto y la cancha de arriba lo muestra.
+ * ============================================================ */
+Object.assign(settings, {
+  evoMetric: settings.evoMetric ?? 'block',
+  evoSize: settings.evoSize ?? 5,
+});
+
+const EVO = {
+  minLowS: 30,       // un tramo con menos de 30 s en cámara (o < 15 % de su duración) es "pocos datos"
+  minLowShare: 0.15,
+  chartH: 120,
+  stripH: 18,
+};
+const EVO_METRICS = {
+  block: { name: 'Altura del bloque', unit: 'm', get: (m) => m.block },
+  length: { name: 'Largo', unit: 'm', get: (m) => m.length },
+  width: { name: 'Ancho', unit: 'm', get: (m) => m.width },
+  gap: { name: 'Distancia entre líneas', unit: 'm', get: (m) => (m.gaps.length ? meanOf(m.gaps) : null) },
+  area: { name: 'Área', unit: 'm²', get: (m) => m.area },
+};
+
+const evo = { dataKey: '', drawKey: '', runs: [], segs: [], hover: -1, sel: null, geo: null };
+
+/** Periodos del tracking como tramos seguidos de fotogramas, con su minuto de inicio (0', 45', 90', 105'). */
+function evoPeriods(d) {
+  const runs = [];
+  if (d.period) {
+    let a = 0;
+    for (let f = 1; f <= d.n; f++) {
+      if (f === d.n || d.period[f] !== d.period[a]) { runs.push({ p: d.period[a], a, b: f - 1 }); a = f; }
+    }
+  } else runs.push({ p: 0, a: 0, b: d.n - 1 });
+  let out = runs.filter((r) => r.b - r.a + 1 >= d.fps);
+  if (out.some((r) => r.p > 0)) out = out.filter((r) => r.p > 0);
+  const split = out.length > 1;
+  const BASE = [0, 45, 90, 105];
+  const NOMINAL = [45, 45, 15, 15];
+  return out.map((r, i) => ({ ...r, base: split ? BASE[Math.min(i, 3)] : 0, nominal: split ? NOMINAL[Math.min(i, 3)] : Infinity }));
+}
+
+/** Minuto de juego de un fotograma dentro de su periodo: 12', 45+2'… */
+function evoClock(run, f, fps) {
+  const el = (f - run.a) / fps / 60;
+  if (el > run.nominal + 0.5) return `${run.base + run.nominal}+${Math.round(el - run.nominal)}'`;
+  return `${Math.round(run.base + Math.min(el, run.nominal))}'`;
+}
+
+/** Estructura de ambos equipos en cada tramo de sizeMin minutos. */
+function evoCompute(d, sizeMin, phase) {
+  const runs = evoPeriods(d);
+  const len = Math.max(1, Math.round(sizeMin * 60 * d.fps));
+  const segs = [];
+  runs.forEach((run, ri) => {
+    const bounds = [];
+    for (let a = run.a; a <= run.b; a += len) bounds.push([a, Math.min(run.b, a + len - 1)]);
+    // el último trozo, si es muy corto, se une al anterior
+    if (bounds.length > 1 && bounds[bounds.length - 1][1] - bounds[bounds.length - 1][0] + 1 < len / 2) {
+      bounds[bounds.length - 2][1] = bounds.pop()[1];
+    }
+    for (const [a, b] of bounds) {
+      const st = structureOf(d, [[a, b]], { phase });
+      const dur = (b - a + 1) / d.fps;
+      segs.push({
+        a, b, run: ri, dur,
+        seconds: st.seconds,
+        low: st.seconds < Math.max(EVO.minLowS, EVO.minLowShare * dur),
+        label: `${evoClock(run, a, d.fps)}–${evoClock(run, b + 1, d.fps)}`,
+        teams: st.teams.map((tm) => (tm.metrics ? { formation: tm.formation, gk: !!tm.gk, metrics: tm.metrics } : null)),
+      });
+    }
+  });
+  return { runs, segs };
+}
+
+/** Selecciona un tramo: el video salta a su inicio y la cancha de arriba muestra su estructura. */
+function evoSelect(i) {
+  const d = trk.data;
+  const sg = evo.segs[i];
+  if (!d || !sg) return;
+  evo.sel = { a: sg.a, b: sg.b, label: sg.label };
+  shp.range = 'segment';
+  const opt = $('#shapeRange option[value="segment"]');
+  opt.hidden = false;
+  $('#shapeRange').value = 'segment';
+  const t = sg.a / d.fps;
+  if (hasVideo()) seekTo(t + (cfg()?.offset ?? d.videoStart));
+  else { trk.scrubT = t; $('#trackScrub').value = String(t); renderTracking(true); }
+  renderShape(true);
+}
+
+function evoSegAt(clientX) {
+  const g = evo.geo;
+  if (!g) return -1;
+  const x = clientX - $('#evoCanvas').getBoundingClientRect().left;
+  return evo.segs.findIndex((sg) => x >= sg.x0 && x < sg.x1);
+}
+
+/** Texto bajo la gráfica: el tramo señalado (o el elegido) con las medidas de cada equipo. */
+function evoInfo(d, order) {
+  const sg = evo.segs[evo.hover] ?? evo.segs.find((s) => evo.sel && s.a === evo.sel.a && s.b === evo.sel.b);
+  const el = $('#evoInfo');
+  if (!sg) {
+    el.innerHTML = 'Pasa el ratón por un tramo para ver sus medidas. Con un clic, el video salta a ese minuto y la cancha de arriba muestra ese tramo.'
+      + (evo.segs.some((s) => s.low) ? ' Punteado o hueco = pocos datos en cámara.' : '');
+    return;
+  }
+  const m = (v, u = 'm') => (v == null ? '—' : `${Math.round(v)} ${u}`);
+  const blockWord = (b) => (b < 30 ? 'bajo' : b < 45 ? 'medio' : 'alto');
+  const names = [d.home.name, d.away.name];
+  const colours = [d.home.colour, d.away.colour];
+  let h = `<b>${esc(sg.label)}</b> · ${Math.round(sg.seconds)} s en cámara${sg.low ? ' · <b>pocos datos</b>, tómalo como orientativo' : ''}`;
+  for (const t of order) {
+    const tm = sg.teams[t];
+    h += `<br><span class="ev-dot" style="--c:${colours[t]}"></span>${esc(names[t])}: `;
+    if (!tm) { h += 'sin jugadoras suficientes en cámara'; continue; }
+    const k = tm.metrics;
+    h += `<b class="formation">${tm.formation}</b> · bloque ${m(k.block)} (${blockWord(k.block)}) · largo ${m(k.length)} · ancho ${m(k.width)}`
+      + ` · entre líneas ${k.gaps.map((g) => Math.round(g)).join('/')} m · área ${m(k.area, 'm²')}`;
+  }
+  el.innerHTML = h;
+}
+
+/** Gráfica de la evolución. Solo recalcula los tramos si cambió la fase, el tamaño o la sincronización. */
+function renderEvolution(force) {
+  const d = trk.data;
+  const cv = $('#evoCanvas');
+  if (!d || state.ws !== 'track' || state.trackView !== 'shape' || !cv.clientWidth) { evo.drawKey = ''; return; }
+  const size = Number(settings.evoSize) || 5;
+  const dataKey = [d.key, shp.phase, size, JSON.stringify(cfg())].join('|');
+  if (dataKey !== evo.dataKey) {
+    if (evo.dataKey.split('|')[0] !== d.key) evo.sel = null; // otro tracking: el tramo elegido ya no vale
+    Object.assign(evo, evoCompute(d, size, shp.phase));
+    evo.dataKey = dataKey;
+    evo.hover = -1;
+  }
+  const f = currentFrame();
+  const metric = EVO_METRICS[settings.evoMetric] ? settings.evoMetric : 'block';
+  const drawKey = [dataKey, metric, shp.rival, cv.clientWidth, evo.hover, evo.sel?.a, evo.sel?.b, f == null ? -1 : Math.round(f / d.fps)].join('|');
+  if (!force && drawKey === evo.drawKey) return;
+  evo.drawKey = drawKey;
+
+  const ours = ourRole();
+  const order = shp.rival ? [ours, 1 - ours] : [ours];
+  const colours = [d.home.colour, d.away.colour];
+  const M = EVO_METRICS[metric];
+  const padL = 34;
+  const padR = 8;
+  const padT = 8;
+  const axisH = 18;
+  const cssW = cv.clientWidth;
+  const stripTop = padT + EVO.chartH + axisH;
+  const cssH = stripTop + order.length * (EVO.stripH + 3) + 2;
+  const dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
+    cv.width = Math.round(cssW * dpr);
+    cv.height = Math.round(cssH * dpr);
+    cv.style.height = `${cssH}px`;
+  }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  const css = getComputedStyle(document.documentElement);
+  const C = {
+    cyan: css.getPropertyValue('--tq-cyan').trim() || '#36C5E8',
+    text: css.getPropertyValue('--text').trim() || '#F2F5F7',
+    muted: css.getPropertyValue('--muted').trim() || '#8ea2bf',
+    line: css.getPropertyValue('--line').trim() || '#223a5f',
+  };
+  const fData = `600 10px ${css.getPropertyValue('--font-data').trim() || 'monospace'}`;
+
+  if (!evo.segs.length) {
+    ctx.fillStyle = C.muted;
+    ctx.font = '12px system-ui, sans-serif';
+    ctx.fillText('El tracking es demasiado corto para dividirlo en tramos.', padL, padT + 20);
+    evo.geo = null;
+    $('#evoInfo').textContent = '';
+    return;
+  }
+
+  // Eje X: cada periodo ocupa su duración, con un hueco entre periodos
+  const gapPx = 10;
+  const plotW = cssW - padL - padR - gapPx * (evo.runs.length - 1);
+  const totalF = evo.runs.reduce((s, r) => s + (r.b - r.a + 1), 0);
+  const pxF = plotW / totalF;
+  let x = padL;
+  for (const r of evo.runs) { r.x0 = x; r.x1 = x + (r.b - r.a + 1) * pxF; x = r.x1 + gapPx; }
+  const xOf = (fr) => {
+    const r = evo.runs.find((q) => fr >= q.a && fr <= q.b);
+    return r ? r.x0 + (fr - r.a) * pxF : null;
+  };
+  for (const sg of evo.segs) {
+    const r = evo.runs[sg.run];
+    sg.x0 = r.x0 + (sg.a - r.a) * pxF;
+    sg.x1 = r.x0 + (sg.b + 1 - r.a) * pxF;
+    sg.xc = (sg.x0 + sg.x1) / 2;
+  }
+  evo.geo = { padL, cssW };
+
+  // Eje Y: escala redonda que abarca los valores de los equipos que se ven
+  const vals = [];
+  for (const sg of evo.segs) for (const t of order) { const v = sg.teams[t] && M.get(sg.teams[t].metrics); if (v != null) vals.push(v); }
+  const stepY = metric === 'area' ? 200 : 5;
+  let lo = vals.length ? Math.min(...vals) : 0;
+  let hi = vals.length ? Math.max(...vals) : 50;
+  const pad = Math.max(stepY, (hi - lo) * 0.12);
+  lo = Math.max(0, Math.floor((lo - pad) / stepY) * stepY);
+  hi = Math.ceil((hi + pad) / stepY) * stepY;
+  const yOf = (v) => padT + EVO.chartH - ((v - lo) / (hi - lo)) * EVO.chartH;
+
+  // Fondo: tramo elegido y tramo señalado
+  for (const [i, sg] of evo.segs.entries()) {
+    const isSel = evo.sel && sg.a === evo.sel.a && sg.b === evo.sel.b;
+    if (isSel) { ctx.fillStyle = hexA(C.cyan, 0.16); ctx.fillRect(sg.x0, padT, sg.x1 - sg.x0, cssH - padT); }
+    else if (i === evo.hover) { ctx.fillStyle = 'rgba(255,255,255,.06)'; ctx.fillRect(sg.x0, padT, sg.x1 - sg.x0, cssH - padT); }
+  }
+
+  // Rejilla horizontal y valores del eje Y
+  ctx.font = fData;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  const nTicks = 4;
+  const tickStep = Math.max(stepY, Math.ceil((hi - lo) / nTicks / stepY) * stepY);
+  for (let v = lo; v <= hi + 1e-6; v += tickStep) {
+    const y = yOf(v);
+    ctx.strokeStyle = C.line;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(padL, Math.round(y) + 0.5); ctx.lineTo(cssW - padR, Math.round(y) + 0.5); ctx.stroke();
+    ctx.fillStyle = C.muted;
+    ctx.fillText(String(Math.round(v)), padL - 5, y);
+  }
+  ctx.textAlign = 'left';
+  ctx.fillText(M.unit, 2, padT + 2);
+
+  // Altura del bloque: zonas bajo / medio / alto
+  if (metric === 'block') {
+    ctx.save();
+    ctx.setLineDash([3, 4]);
+    ctx.strokeStyle = hexA(C.text, 0.25);
+    for (const b of [30, 45]) {
+      if (b <= lo || b >= hi) continue;
+      ctx.beginPath(); ctx.moveTo(padL, yOf(b)); ctx.lineTo(cssW - padR, yOf(b)); ctx.stroke();
+    }
+    ctx.restore();
+    ctx.textAlign = 'right';
+    ctx.fillStyle = hexA(C.text, 0.4);
+    ctx.font = `600 9px ${css.getPropertyValue('--font-display').trim() || 'sans-serif'}`;
+    for (const [name, z0, z1] of [['BAJO', lo, 30], ['MEDIO', 30, 45], ['ALTO', 45, hi]]) {
+      const a = Math.max(lo, z0);
+      const b = Math.min(hi, z1);
+      if (yOf(a) - yOf(b) < 14) continue;
+      ctx.fillText(name, cssW - padR - 3, yOf(b) + 8);
+    }
+    ctx.font = fData;
+  }
+
+  // Eje X: minutos de juego cada 15'
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = C.muted;
+  for (const r of evo.runs) {
+    const durMin = (r.b - r.a + 1) / d.fps / 60;
+    const lim = Math.min(durMin, r.nominal);
+    for (let k = 0; k <= lim + 1e-6; k += 15) {
+      const fx = r.x0 + (k * 60 * d.fps) * pxF;
+      if (k > 0 && r.x1 - fx < 14) continue;
+      ctx.fillText(`${Math.round(r.base + k)}'`, Math.max(padL + 6, fx), padT + EVO.chartH + 4);
+      ctx.strokeStyle = C.line;
+      ctx.beginPath(); ctx.moveTo(fx + 0.5, padT + EVO.chartH); ctx.lineTo(fx + 0.5, padT + EVO.chartH + 3); ctx.stroke();
+    }
+  }
+
+  // Líneas de cada equipo (rival primero, el nuestro encima)
+  for (const t of [...order].reverse()) {
+    const pts = evo.segs.map((sg) => {
+      const v = sg.teams[t] && M.get(sg.teams[t].metrics);
+      return v == null ? null : { x: sg.xc, y: yOf(v), low: sg.low, run: sg.run };
+    });
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = colours[t];
+    ctx.lineWidth = t === ours ? 2.4 : 1.6;
+    ctx.globalAlpha = t === ours ? 1 : 0.8;
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i - 1];
+      const q = pts[i];
+      if (!p || !q || p.run !== q.run) continue; // no se une a través del descanso ni de huecos
+      ctx.setLineDash(p.low || q.low ? [3, 4] : []);
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    for (const p of pts) {
+      if (!p) continue;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, t === ours ? 3.2 : 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = p.low ? '#0C1424' : colours[t];
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Franjas de formación: tramos seguidos con el mismo dibujo se unen; un cambio se marca en cian
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.font = `700 11px ${css.getPropertyValue('--font-display').trim() || 'sans-serif'}`;
+  order.forEach((t, row) => {
+    const y0 = stripTop + row * (EVO.stripH + 3);
+    ctx.fillStyle = colours[t];
+    ctx.fillRect(padL - 12, y0 + EVO.stripH / 2 - 4, 8, 8);
+    const groups = [];
+    for (const sg of evo.segs) {
+      const fm = sg.teams[t]?.formation || '';
+      const g = groups[groups.length - 1];
+      if (g && g.fm === fm && g.run === sg.run) { g.x1 = sg.x1; g.low = g.low && sg.low; } else groups.push({ fm, run: sg.run, x0: sg.x0, x1: sg.x1, low: sg.low });
+    }
+    groups.forEach((g, i) => {
+      if (!g.fm) return;
+      ctx.fillStyle = hexA(colours[t], g.low ? 0.1 : 0.26);
+      ctx.fillRect(g.x0 + 1, y0, g.x1 - g.x0 - 2, EVO.stripH);
+      const prev = groups[i - 1];
+      if (prev && prev.fm && prev.run === g.run) { ctx.fillStyle = C.cyan; ctx.fillRect(g.x0 - 1, y0 - 1, 3, EVO.stripH + 2); }
+      const w = ctx.measureText(g.fm).width;
+      if (w + 6 <= g.x1 - g.x0) {
+        ctx.fillStyle = g.low ? hexA(C.text, 0.5) : C.text;
+        ctx.fillText(g.fm, (g.x0 + g.x1) / 2, y0 + EVO.stripH / 2 + 0.5);
+      }
+    });
+  });
+
+  // Instante actual del video
+  const cx = f == null ? null : xOf(f);
+  if (cx != null) {
+    ctx.strokeStyle = C.cyan;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, cssH - 2); ctx.stroke();
+    ctx.fillStyle = C.cyan;
+    ctx.beginPath(); ctx.moveTo(cx - 4, padT - 4); ctx.lineTo(cx + 4, padT - 4); ctx.lineTo(cx, padT + 2); ctx.closePath(); ctx.fill();
+  }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  evoInfo(d, order);
 }
 
 /** Llamado por setTrackView al cambiar de vista. */
@@ -1576,7 +1932,7 @@ function syncTrackingUI() {
   $('#trackEmpty').classList.toggle('hidden', !!d);
   $('#locFromTrack').classList.toggle('hidden', !d);
   $$('#ws-track .trk-nodata').forEach((x) => x.classList.toggle('hidden', !!d));
-  for (const sel of ['#trackCanvas', '#tv-live .track-opts', '#tv-live .auto', '#trackStats', '#tv-shape .shape-controls', '#shapeCanvas', '#shapeStats']) {
+  for (const sel of ['#trackCanvas', '#tv-live .track-opts', '#tv-live .auto', '#trackStats', '#tv-shape .shape-controls', '#shapeCanvas', '#shapeStats', '#evoBox']) {
     $(sel).classList.toggle('hidden', !d);
   }
   if (!d) return;
@@ -1738,6 +2094,17 @@ $('#shapePhase').addEventListener('click', (e) => {
   renderShape(true);
 });
 $('#shapeRival').addEventListener('change', (e) => { shp.rival = e.target.checked; renderShape(true); });
+$('#evoMetric').value = settings.evoMetric;
+$('#evoSize').value = String(settings.evoSize);
+$('#evoMetric').addEventListener('change', (e) => { settings.evoMetric = e.target.value; saveSettings(); renderEvolution(true); });
+$('#evoSize').addEventListener('change', (e) => { settings.evoSize = Number(e.target.value); saveSettings(); renderEvolution(true); });
+const evoCv = $('#evoCanvas');
+evoCv.addEventListener('mousemove', (e) => {
+  const i = evoSegAt(e.clientX);
+  if (i !== evo.hover) { evo.hover = i; renderEvolution(true); }
+});
+evoCv.addEventListener('mouseleave', () => { if (evo.hover !== -1) { evo.hover = -1; renderEvolution(true); } });
+evoCv.addEventListener('click', (e) => { const i = evoSegAt(e.clientX); if (i >= 0) evoSelect(i); });
 onRender(() => renderShape());
 
 $('#locFromTrack').addEventListener('click', () => {

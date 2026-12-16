@@ -21,7 +21,7 @@ Luego pulsa **Abrir video** y elige el archivo del partido, o **arrástralo** a 
 - **A la izquierda, siempre fijo:** el video, su barra de reproducción con los marcadores, los controles, las herramientas de dibujo y la línea de tiempo.
 - **A la derecha, un espacio de trabajo a la vez** (se elige arriba):
   - **Etiquetar**: panel de eventos y descriptores, mini-cancha y lista de eventos con sus filtros.
-  - **Tracking**: datos de posiciones. Tres vistas: *En vivo* (cancha 2D), *Estructura* (formación y líneas de cada equipo) y *Situaciones* (momentos propuestos para validar).
+  - **Tracking**: datos de posiciones. Tres vistas: *En vivo* (cancha 2D), *Estructura* (formación y líneas de cada equipo, y su evolución durante el partido) y *Situaciones* (momentos propuestos para validar).
   - **Análisis**: matriz y mapa de los eventos filtrados.
   - **Playlists**: presentaciones, modo pantalla completa y exportación de video.
 - Las teclas de los eventos funcionan desde cualquier espacio: puedes etiquetar mirando la cancha 2D.
@@ -121,12 +121,21 @@ Los cálculos siguen las reglas de pitch-replay: solo cuentan las posiciones obs
 
 ### Estructura del equipo
 La vista **Estructura** resume cómo se ordenó cada equipo en un tramo:
-- **Tramo**: alrededor del instante actual (±5 s, se actualiza al reproducir), el evento seleccionado, los eventos filtrados o el partido completo.
+- **Tramo**: alrededor del instante actual (±5 s, se actualiza al reproducir), el evento seleccionado, los eventos filtrados, el partido completo o el tramo elegido en la gráfica de evolución.
 - **Fase**: *Todo*, *Con balón* o *Sin balón*, desde el punto de vista de tu equipo (por ejemplo, tu estructura defensiva frente a la ofensiva del rival). La posesión se arrastra hasta 3 s entre toques.
 - Dibuja la **posición media** de cada jugadora (la arquera, hueca), las **líneas** que forman y la **formación** (4-3-3, 4-2-3-1, 3-5-2…). Tu equipo siempre ataca hacia la derecha; las líneas discontinuas marcan la altura de cada una de tus líneas y abajo se lee la distancia entre ellas.
 - Tabla para ambos equipos: **formación**, **altura del bloque** (bajo, medio o alto, desde su portería), **largo**, **ancho**, **distancia entre líneas** y **área**.
 
 Cómo se calcula: se promedian las posiciones en cámara (5 veces por segundo); cuenta cada jugadora que aparece en al menos el 30 % del tramo. La más retrasada es la arquera si está a menos de 22 m de su portería y 5 m por detrás de la siguiente. El resto se agrupa por profundidad en 3 líneas, o en 4 si eso separa claramente mejor. En tramos muy cortos o con muchas jugadoras fuera de cámara, la formación es orientativa.
+
+### Evolución en el partido
+Debajo de la tabla, la gráfica **Evolución en el partido** muestra cómo cambió la estructura de los dos equipos a lo largo del partido:
+- Parte cada tiempo en **tramos** de 3, 5 o 10 minutos y en cada uno calcula lo mismo que la vista Estructura. El primer y el segundo tiempo (y la prórroga, si la hay) se ven separados, con los minutos de juego (45+2', 90+3'…).
+- **Medida**: altura del bloque (con las zonas bajo, medio y alto), largo, ancho, distancia entre líneas o área. Una línea por equipo, con su color.
+- Debajo, una **franja por equipo con su formación**. Los tramos seguidos con el mismo dibujo se unen y cada **cambio de formación** se marca con una raya cian.
+- Respeta la **Fase** y la casilla **Rival**: con *Sin balón* ves cómo defendió tu equipo minuto a minuto.
+- **Pasa el ratón** por un tramo para ver todas sus medidas. Con un **clic**, el video salta a ese minuto y la cancha de arriba muestra ese tramo. La línea cian vertical marca dónde va el video.
+- Un punto **hueco con línea punteada** significa que el tramo tuvo pocos datos en cámara (menos de 30 s o del 15 % del tramo). Un hueco en la línea es un tramo sin jugadoras suficientes. Tómalos como orientativos.
 
 Con el tracking abierto, la **mini-cancha** muestra a las jugadoras en el instante del video, y al seleccionar un evento del tracking se resalta su protagonista y la trayectoria del balón.
 

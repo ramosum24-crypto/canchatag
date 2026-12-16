@@ -1061,3 +1061,9 @@ body.dropping::after {
 .track-sync { border-top: 1px solid var(--line); padding-top: 4px; }
 .track-sync .track-head { padding-top: 6px; }
 #tv-shape .trk-table td, #tv-live .trk-table td { min-width: 72px; }
+.evo { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
+.evo-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.evo-head .ws-h { margin: 0 auto 0 0; }
+#evoCanvas { width: 100%; display: block; cursor: pointer; border-radius: 6px; background: var(--panel); }
+#evoInfo { margin: 0; min-height: 3.6em; font-variant-numeric: tabular-nums; }
+#evoInfo .formation { font-size: 13px; }
