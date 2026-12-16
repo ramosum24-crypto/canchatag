@@ -1,11 +1,14 @@
-# CanchaTag: etiquetado de video para análisis de fútbol
+# TROPSIQ — Football Intelligence Platform
+
+*Decode the Game.* (Antes se llamaba **CanchaTag**.)
 
 Es un programa básico, al estilo de Nacsport o LongoMatch, que funciona **en el navegador**. No necesita instalación ni internet.
 
 ## Cómo abrirlo
-**Programa de escritorio (recomendado):** descarga `CanchaTag_x.y.z_x64-setup.exe` de la página de
+**Programa de escritorio (recomendado):** descarga `TROPSIQ_x.y.z_x64-setup.exe` de la página de
 [Releases](https://github.com/ramosum24-crypto/canchatag/releases/latest) e instálalo. No pide permisos de administrador.
 Cuando haya una versión nueva aparece el botón verde **⬆ Actualizar a x.y.z** arriba a la derecha: un clic y se reinicia ya actualizado.
+Quien tenga instalado CanchaTag (2.1.0 o anterior) recibe TROPSIQ como una actualización normal: el instalador quita el programa viejo y conserva todos los análisis guardados.
 
 **En el navegador (sin instalar):** abre `src/index.html` en Chrome o Edge.
 
@@ -107,7 +110,9 @@ Los cálculos siguen las reglas de pitch-replay: solo cuentan las posiciones obs
 - `src/index.html`, `src/styles.css`, `src/app.js`: la aplicación (interfaz, diseño y lógica).
 - `src/tracking.js`: tracking, cancha 2D y estadísticas (adaptadas de pitch-replay, MIT).
 - `src/vendor/hyparquet.js`: lector de archivos `.parquet` (hyparquet, MIT).
+- `src/assets/`: logo de TROPSIQ (isotipo principal y versión reducida).
 - `src-tauri/`: el programa de escritorio (Tauri): configuración, icono y actualizador.
+- `src-tauri/windows/hooks.nsh`: paso del instalador que reemplaza una instalación vieja de CanchaTag.
 - `scripts/release.mjs`: publica una versión nueva.
 
 ## Para desarrollar y publicar versiones
@@ -128,3 +133,5 @@ El script cambia el número de versión, compila y **firma** el instalador, guar
 Con `--dry` al final solo compila, sin publicar.
 
 **Importante:** la clave de firma está en `C:\Users\<tu usuario>\.tauri\canchatag.key` y **no** se sube a GitHub. Haz una copia de seguridad (por ejemplo, en un USB o un gestor de contraseñas): si se pierde, los programas ya instalados no podrán actualizarse y habría que reinstalarlos a mano.
+
+Por compatibilidad, algunos nombres internos siguen siendo los de CanchaTag: el `identifier` (`com.canchatag.desktop`, que define la carpeta de datos), el repositorio de GitHub (de ahí se descargan las actualizaciones), la clave de firma y las claves de guardado del navegador. Cambiarlos haría perder los análisis guardados o cortaría las actualizaciones.

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="16 16 294 222" width="294" height="222">
+  <!-- TROPSIQ — versión reducida (sin áreas). Usar de 16 a 48 px: favicon, barra superior, marcas de agua. -->
+  <defs>
+    <clipPath id="tqs-clip-left">
+      <rect x="0" y="0" width="113" height="68.0" />
+    </clipPath>
+    <clipPath id="tqs-clip-right">
+      <rect x="131" y="0" width="113" height="68.0" />
+    </clipPath>
+  </defs>
+  <g transform="translate(20, 20)">
+    <g transform="matrix(1, 0, -0.6200, 1, 42.16, 0)">
+      <rect x="0" y="0" width="113" height="68.0" fill="#2596FF" />
+      <rect x="131" y="0" width="113" height="68.0" fill="#36C5E8" />
+      <ellipse cx="122" cy="34.0" rx="25" ry="15.5" fill="none" stroke="#F2F5F7" stroke-width="5" clip-path="url(#tqs-clip-left)" />
+      <ellipse cx="122" cy="34.0" rx="25" ry="15.5" fill="none" stroke="#F2F5F7" stroke-width="5" clip-path="url(#tqs-clip-right)" />
+      <rect x="0" y="0" width="113" height="68.0" fill="none" stroke="#F2F5F7" stroke-width="6" stroke-linejoin="miter" />
+      <rect x="131" y="0" width="113" height="68.0" fill="none" stroke="#F2F5F7" stroke-width="6" stroke-linejoin="miter" />
+    </g>
+    <polygon points="103,86 136,86 136,214 103,194" fill="#143666" />
+    <polygon points="150,86 183,86 183,194 150,214" fill="#36C5E8" />
+  </g>
+</svg>

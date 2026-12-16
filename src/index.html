@@ -3,12 +3,19 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CanchaTag — Análisis de video de fútbol</title>
+<title>TROPSIQ — Football Intelligence Platform</title>
+<link rel="icon" type="image/svg+xml" href="assets/tropsiq-icon.svg">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand">Cancha<span>Tag</span></div>
+  <div class="brand" title="TROPSIQ — Decode the Game.">
+    <img class="brand-mark" src="assets/tropsiq-icon.svg" alt="">
+    <div class="brand-word">
+      <span class="wordmark">TROPS<span>IQ</span></span>
+      <span class="brand-desc">Football Intelligence Platform</span>
+    </div>
+  </div>
   <input id="projectName" class="project-name" value="Partido sin nombre" aria-label="Nombre del partido" title="Nombre del partido">
   <div class="top-actions">
     <button class="btn btn-update hidden" id="updateBtn" type="button"></button>
@@ -37,6 +44,10 @@
       </div>
       <div class="video-empty" id="videoEmpty">
         <div>
+          <img class="splash-mark" src="assets/tropsiq-isotipo.svg" alt="">
+          <div class="splash-word">TROPS<span>IQ</span></div>
+          <div class="splash-desc">Football Intelligence Platform</div>
+          <div class="splash-tag">Decode the Game.</div><br>
           <strong>Abre un video del partido para empezar</strong><br>
           <small id="videoHint">MP4 (H.264) es el formato más compatible. También puedes arrastrarlo aquí.</small><br>
           <button class="btn btn-primary hidden reconnect" id="reconnectBtn" type="button">↻ Reconectar último video</button>

@@ -1,7 +1,7 @@
 [package]
 name = "canchatag"
 version = "2.1.0"
-description = "CanchaTag: etiquetado de video para análisis de fútbol"
+description = "TROPSIQ — Football Intelligence Platform"
 edition = "2021"
 
 [build-dependencies]

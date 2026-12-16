@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Publica una versión nueva de CanchaTag.
+ * Publica una versión nueva de TROPSIQ.
  *
  *   npm run release -- 2.1.0 "Qué cambió en esta versión"
  *   npm run release -- 2.1.0 "Notas" --dry     (compila, pero no publica)
@@ -15,8 +15,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// El repositorio y la clave conservan el nombre anterior: los programas instalados
+// buscan las actualizaciones en esa URL y verifican la firma con esa clave.
 const REPO = 'ramosum24-crypto/canchatag';
 const KEY = join(homedir(), '.tauri', 'canchatag.key');
+const PRODUCT = JSON.parse(readFileSync(fileURLToPath(new URL('../src-tauri/tauri.conf.json', import.meta.url)), 'utf8')).productName;
 const root = fileURLToPath(new URL('..', import.meta.url));
 const r = (...p) => join(root, ...p);
 
@@ -51,7 +54,7 @@ run(buildCmd, {
   TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '',
 });
 
-const exeName = `CanchaTag_${version}_x64-setup.exe`;
+const exeName = `${PRODUCT}_${version}_x64-setup.exe`;
 const exe = r('src-tauri', 'target', 'release', 'bundle', 'nsis', exeName);
 if (!existsSync(exe) || !existsSync(`${exe}.sig`)) fail(`No se generó ${exeName} o su firma (.sig).`);
 
@@ -77,5 +80,5 @@ if (dry) { console.log('\n(--dry) No se publicó nada.\n'); process.exit(0); }
 // 4. Guardar el código y publicar el Release
 run(`git add -A && git commit -m "Versión ${version}" && git push`);
 const q = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
-run(`gh release create v${version} --repo ${REPO} --title ${q(`CanchaTag ${version}`)} --notes ${q(notes || `Versión ${version}`)} ${q(exe)} ${q(latestPath)}`);
+run(`gh release create v${version} --repo ${REPO} --title ${q(`${PRODUCT} ${version}`)} --notes ${q(notes || `Versión ${version}`)} ${q(exe)} ${q(latestPath)}`);
 console.log(`\n✔ Publicada la versión ${version}. Los programas instalados la verán al abrirse.\n`);

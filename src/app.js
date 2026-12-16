@@ -1,6 +1,6 @@
 'use strict';
 /*
- * CanchaTag — etiquetado de video para análisis de fútbol.
+ * TROPSIQ (antes CanchaTag) — etiquetado de video para análisis de fútbol.
  * Todo funciona en el navegador: el video se abre desde tu computadora
  * y el análisis se guarda en este navegador (localStorage) y en archivos .json.
  *
@@ -16,7 +16,7 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const uid = () => Math.random().toString(36).slice(2, 10);
-const STORAGE_KEY = 'canchatag.project.v1'; // se mantiene para no perder análisis anteriores
+const STORAGE_KEY = 'canchatag.project.v1'; // nombre anterior: se mantiene para no perder análisis guardados
 const SETTINGS_KEY = 'canchatag.settings';
 const FRAME = 1 / 30;
 const RESERVED_KEYS = new Set(['j', 'k', 'l']);
@@ -64,7 +64,7 @@ async function download(filename, text, type) {
     const ext = filename.split('.').pop();
     const path = await TAURI.dialog.save({
       defaultPath: filename,
-      filters: [{ name: ext === 'csv' ? 'Tabla CSV' : 'Proyecto CanchaTag', extensions: [ext] }],
+      filters: [{ name: ext === 'csv' ? 'Tabla CSV' : 'Proyecto TROPSIQ', extensions: [ext] }],
     });
     if (!path) return false;
     await TAURI.core.invoke('save_text', { path, contents: text });
@@ -168,7 +168,7 @@ function normalizeShape(s) {
 /** Limpia y valida un proyecto leído de un archivo o del navegador (acepta versión 1 y 2). */
 function normalizeProject(p) {
   if (!p || !Array.isArray(p.categories) || !Array.isArray(p.descriptors) || !Array.isArray(p.events)) {
-    throw new Error('El archivo no es un proyecto de CanchaTag');
+    throw new Error('El archivo no es un proyecto de TROPSIQ');
   }
   const categories = p.categories.map((c) => ({
     id: String(c.id || uid()),
@@ -911,26 +911,26 @@ function drawTimeline() {
   }
   const ctx = cv.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = '#11161d';
+  ctx.fillStyle = '#0e1a2e';
   ctx.fillRect(0, 0, cssW, cssH);
-  ctx.font = '11px system-ui, sans-serif';
+  ctx.font = '11px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
   ctx.textBaseline = 'middle';
 
   const cats = state.project.categories;
   cats.forEach((c, i) => {
     const y = RULER_H + i * ROW_H;
-    if (i % 2) { ctx.fillStyle = '#151b23'; ctx.fillRect(0, y, cssW, ROW_H); }
+    if (i % 2) { ctx.fillStyle = '#112039'; ctx.fillRect(0, y, cssW, ROW_H); }
     ctx.fillStyle = safeColor(c.color);
     ctx.fillRect(6, y + 6, 8, 8);
-    ctx.fillStyle = '#c9d1d9';
+    ctx.fillStyle = '#c8d5e6';
     ctx.fillText(truncate(ctx, c.name, LABEL_W - 26), 20, y + ROW_H / 2);
   });
-  ctx.fillStyle = '#30363d';
+  ctx.fillStyle = '#223a5f';
   ctx.fillRect(LABEL_W - 1, 0, 1, cssH);
 
   const dur = video.duration;
   if (!Number.isFinite(dur) || dur <= 0) {
-    ctx.fillStyle = '#6e7681';
+    ctx.fillStyle = '#6f84a3';
     ctx.fillText('La línea de tiempo aparece al abrir el video', LABEL_W + 10, RULER_H / 2);
     return;
   }
@@ -938,7 +938,7 @@ function drawTimeline() {
 
   // Regla de tiempo
   const step = niceStep(dur, tw);
-  ctx.strokeStyle = '#262c36';
+  ctx.strokeStyle = '#1a2d4c';
   ctx.lineWidth = 1;
   for (let t = 0; t <= dur; t += step) {
     const xx = Math.round(x(t)) + 0.5;
@@ -946,7 +946,7 @@ function drawTimeline() {
     ctx.moveTo(xx, RULER_H - 6);
     ctx.lineTo(xx, cssH);
     ctx.stroke();
-    ctx.fillStyle = '#8b949e';
+    ctx.fillStyle = '#8ea2bf';
     ctx.fillText(fmt(t), xx + 3, RULER_H / 2 - 1);
   }
 
@@ -1006,7 +1006,7 @@ function drawTimeline() {
 
   // Cabezal de reproducción
   const px = Math.round(x(video.currentTime)) + 0.5;
-  ctx.strokeStyle = '#ff4d4f';
+  ctx.strokeStyle = '#36C5E8'; // Electric Cyan: cabezal (control de interfaz)
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(px, 0);
@@ -2027,7 +2027,7 @@ $('#resetPanel').addEventListener('click', () => {
 });
 $('#savePanel').addEventListener('click', savePanel);
 $('#exportPanel').addEventListener('click', () => {
-  download('panel_canchatag.json', JSON.stringify({ ...draft, events: [], name: 'Panel', version: 2 }, null, 2), 'application/json')
+  download('panel_tropsiq.json', JSON.stringify({ ...draft, events: [], name: 'Panel', version: 2 }, null, 2), 'application/json')
     .catch((err) => { $('#panelError').textContent = `No se pudo guardar: ${err}`; });
 });
 $('#importPanel').addEventListener('change', async (e) => {
@@ -2145,11 +2145,11 @@ async function setupDesktop() {
     if (!update) return;
     const btn = $('#updateBtn');
     btn.textContent = `⬆ Actualizar a ${update.version}`;
-    btn.title = update.body || 'Hay una versión nueva de CanchaTag';
+    btn.title = update.body || 'Hay una versión nueva de TROPSIQ';
     btn.classList.remove('hidden');
     toast(`Hay una versión nueva: ${update.version}`);
     btn.addEventListener('click', async () => {
-      if (!confirm(`Se instalará CanchaTag ${update.version} y el programa se reiniciará. Tu análisis está guardado. ¿Continuar?`)) return;
+      if (!confirm(`Se instalará TROPSIQ ${update.version} y el programa se reiniciará. Tu análisis está guardado. ¿Continuar?`)) return;
       save();
       btn.disabled = true;
       btn.textContent = 'Descargando…';
