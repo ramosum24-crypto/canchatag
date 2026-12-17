@@ -3,6 +3,10 @@
 
 use std::path::Path;
 
+mod pitch;
+
+use tauri::Manager;
+
 fn extension(path: &str) -> Option<String> {
     Path::new(path)
         .extension()
@@ -63,7 +67,21 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![save_text, save_bytes])
+        .manage(pitch::Running::default())
+        .invoke_handler(tauri::generate_handler![
+            save_text,
+            save_bytes,
+            pitch::pr_locate,
+            pitch::pr_paths,
+            pitch::pr_run,
+            pitch::pr_cancel,
+            pitch::read_tracking_file
+        ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                pitch::stop_on_exit(window.app_handle());
+            }
+        })
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar TROPSIQ");
 }

@@ -94,7 +94,7 @@ La plantilla inicial incluye estos elementos:
 El autocompletado de zona y carril reconoce grupos llamados "Zona"/"Tercio" y "Carril"/"Pasillo"/"Banda", con nombres como *Defensiva / Inicio*, *Media / Creación* y *Ofensiva / Finalización*, o *Izquierdo / Central / Derecho*.
 
 ## Tracking (posiciones de todas las jugadoras)
-**Qué es:** las posiciones (x, y) en metros de las 22 jugadoras y del balón, varias veces por segundo. TROPSIQ **no las saca del video**: las lee de archivos que generan sistemas de seguimiento y las sincroniza con tu video. Con eso dibuja la cancha 2D, mide la forma y la estructura de cada equipo y propone situaciones.
+**Qué es:** las posiciones (x, y) en metros de las 22 jugadoras y del balón, varias veces por segundo. TROPSIQ las lee de archivos que generan sistemas de seguimiento y las sincroniza con tu video. En el programa de escritorio también puede **sacarlas del video** con pitch-replay (ver *Extraer tracking del video*). Con eso dibuja la cancha 2D, mide la forma y la estructura de cada equipo y propone situaciones.
 
 En el espacio **Tracking**, **Abrir datos de tracking** acepta:
 - **Una carpeta de [pitch-replay](https://github.com/ramosum24-crypto/pitch-replay)** con `match.json` y `frames.parquet` (y `view.parquet` si existe).
@@ -116,6 +116,21 @@ También puedes arrastrar la carpeta o los archivos a la ventana.
 Elige en **Nuestro equipo** cuál es el tuyo. Si la dirección de ataque sale al revés, marca **Invertir dirección**.
 
 **Ubicación automática:** con **Ubicar eventos con el balón** activado, cada evento que etiquetas toma la posición del balón en ese instante. Con ella se marcan la zona y el carril y, si el tracking trae dorsales (Metrica), la jugadora más cercana. El botón **⚽ Del tracking**, junto a la mini-cancha, hace lo mismo con el evento seleccionado.
+
+### Extraer tracking del video (programa de escritorio)
+En el espacio **Tracking**, **Extraer tracking del video…** hace todo el proceso de [pitch-replay](https://github.com/ramosum24-crypto/pitch-replay) sin terminal:
+1. **Video**: elige el archivo del partido. La calibración (`<video>_calibracion.json`) y el tracking (carpeta `<video>_tracking`) se guardan junto a él.
+2. **pitch-replay**: TROPSIQ lo busca solo (en el PATH y en las carpetas habituales de clones, como `Documentos\GitHub\pitch-replay`) y comprueba que tenga las librerías de extracción y si hay GPU. Si no lo encuentra, pulsa **Elegir carpeta…** y elige la carpeta del clon (la que tiene `.venv`).
+3. **Opciones**: *Desde* y *Hasta* (por ejemplo `0:00` a `2:00` para probar con un tramo corto) y *Reusar la calibración guardada* si ya calibraste ese video.
+
+Al pulsar **Calibrar y extraer**:
+- Se abre la **ventana de calibración** de pitch-replay: haz clic en un punto del dibujo de la cancha y luego en el mismo punto del video, con al menos 4 puntos repartidos por imagen clave. Enter confirma la imagen, ← → cambia de imagen y **Esc guarda y cierra**.
+- Luego corre la **extracción**, con las 12 etapas, el tiempo transcurrido y un *Detalle técnico* con la salida de pitch-replay. La primera vez descarga el modelo de detección (unos 100 MB). Con GPU NVIDIA va mucho más rápido.
+- Al terminar, el tracking **se abre solo y ya sincronizado**: pitch-replay guarda en qué segundo del video empieza. Si el video abierto en TROPSIQ es otro, te avisa para que abras el correcto.
+
+**Cancelar** detiene pitch-replay y lo que ya procesó queda en caché. Si el video ya tiene un tracking extraído, **Abrir el tracking ya extraído** lo carga sin repetir el proceso. Los errores conocidos (calibración de otro video, GPU sin memoria, sin conexión para el modelo…) se explican en español.
+
+**Requisito:** pitch-replay instalado aparte con su parte de extracción (`uv venv --python 3.12` y `uv pip install -e ".[extract]"` en la carpeta del clon). La instalación con un clic llegará en una próxima versión. En la versión de navegador este botón no aparece.
 
 Los cálculos siguen las reglas de pitch-replay: solo cuentan las posiciones observadas y los fotogramas donde la cámara ve la cancha. Posesión y pases son estimaciones por cercanía al balón (2,5 m). El proyecto guarda la sincronía y tu equipo, pero no los datos: al reabrir el partido, vuelve a abrir el tracking.
 
@@ -185,11 +200,13 @@ Se usa la estructura `<file><ALL_INSTANCES><instance>` con `ID`, `start`, `end` 
 ## Archivos
 - `src/index.html`, `src/styles.css`, `src/app.js`: la aplicación (interfaz, diseño y lógica).
 - `src/tracking.js`: tracking, cancha 2D, estadísticas (adaptadas de pitch-replay, MIT) y detección de situaciones.
+- `src/extract.js`: panel *Extraer tracking del video* (solo escritorio).
 - `src/playlists.js`: playlists, modo presentación y exportación de video.
 - `src/sportscode.js`: importación y exportación de XML de Sportscode.
 - `src/vendor/hyparquet.js`: lector de archivos `.parquet` (hyparquet, MIT).
 - `src/assets/`: logo de TROPSIQ (isotipo principal y versión reducida).
 - `src-tauri/`: el programa de escritorio (Tauri): configuración, icono y actualizador.
+- `src-tauri/src/pitch.rs`: localiza y ejecuta pitch-replay, envía su progreso y lee el resultado.
 - `src-tauri/windows/hooks.nsh`: paso del instalador que reemplaza una instalación vieja de CanchaTag.
 - `scripts/release.mjs`: publica una versión nueva.
 

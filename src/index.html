@@ -218,13 +218,17 @@
       <div class="trk-intro" id="trackEmpty">
         <h2 class="ws-h">¿Qué es el tracking?</h2>
         <p>Son las <b>posiciones de las 22 jugadoras y del balón</b>, varias veces por segundo, en metros sobre la cancha. Las generan sistemas de seguimiento (por ejemplo pitch-replay o Metrica Sports).</p>
-        <p class="muted small">TROPSIQ no las saca de la imagen: <b>lee esos archivos</b> y los sincroniza con tu video. A partir de ahí dibuja la cancha 2D, mide la forma y la estructura de cada equipo y propone situaciones del partido para que tú las valides.</p>
+        <p class="muted small">TROPSIQ <b>lee esos archivos</b> y los sincroniza con tu video. A partir de ahí dibuja la cancha 2D, mide la forma y la estructura de cada equipo y propone situaciones del partido para que tú las valides.</p>
+        <p class="muted small only-desktop hidden">En el programa de escritorio también puede <b>sacarlas del video</b> con pitch-replay, si lo tienes instalado: marcas unos puntos de la cancha y el resto es automático.</p>
         <ol class="trk-steps">
           <li><b>Abre los datos</b>: carpeta de pitch-replay (<code>match.json</code> + <code>frames.parquet</code>) o los dos CSV de Metrica. También puedes arrastrarlos a la ventana.</li>
           <li><b>Sincroniza</b>: pausa el video en el saque inicial y pulsa <i>⚽ El saque inicial es ahora</i>.</li>
           <li><b>Analiza</b>: <i>En vivo</i> sigue al video, <i>Estructura</i> resume la forma del equipo y <i>Situaciones</i> propone momentos.</li>
         </ol>
-        <button class="btn btn-primary" id="trackOpenBtn" type="button">Abrir datos de tracking</button>
+        <div class="trk-actions">
+          <button class="btn btn-primary" id="trackOpenBtn" type="button">Abrir datos de tracking</button>
+          <button class="btn only-desktop hidden" id="trackExtractBtn" type="button" title="Calibra la cancha y saca las posiciones del video con pitch-replay">Extraer tracking del video…</button>
+        </div>
       </div>
 
       <section class="track-panel hidden" id="trackPanel" aria-label="Tracking">
@@ -445,6 +449,60 @@
   </form>
 </dialog>
 
+<dialog id="extractDialog" class="dialog dialog-mid" aria-labelledby="exTitle">
+  <form method="dialog" class="dialog-inner" id="extractForm">
+    <h2 id="exTitle">Extraer tracking del video</h2>
+    <p class="muted small">pitch-replay detecta a las jugadoras y el balón en el video y calcula sus posiciones en la cancha. Tú solo marcas unos puntos de la cancha (la calibración); el resto es automático y al terminar el tracking se abre ya sincronizado.</p>
+
+    <h3>1 · Video del partido</h3>
+    <div class="ex-row">
+      <span class="ex-path muted" id="exVideo">Ningún video elegido</span>
+      <button type="button" class="btn btn-sm" id="exPickVideo">Elegir video…</button>
+    </div>
+    <p class="muted small ex-note" id="exVideoNote"></p>
+
+    <h3>2 · pitch-replay</h3>
+    <div class="ex-row">
+      <span class="ex-path" id="exInstall">Buscando…</span>
+      <button type="button" class="btn btn-sm" id="exRecheck" title="Volver a buscar y comprobar">Comprobar</button>
+      <button type="button" class="btn btn-sm" id="exPickInstall">Elegir carpeta…</button>
+    </div>
+    <p class="muted small ex-note" id="exInstallNote"></p>
+    <details class="ex-howto hidden" id="exHowTo">
+      <summary class="small">Cómo instalarlo a mano</summary>
+      <p class="small muted">En una terminal, dentro de la carpeta donde clonaste tu fork de pitch-replay (hace falta <code>uv</code>):</p>
+      <pre class="ex-code">uv venv --python 3.12
+uv pip install -e ".[extract]"</pre>
+      <p class="small muted">Para usar la GPU NVIDIA, instala además torch con CUDA siguiendo pytorch.org. Luego pulsa <i>Elegir carpeta…</i> y elige esa carpeta.</p>
+    </details>
+
+    <h3>3 · Opciones</h3>
+    <div class="ex-opts">
+      <label class="small check" title="Minuto:segundo del video donde empezar. Vacío = desde el principio">Desde <input type="text" id="exFrom" placeholder="0:00" inputmode="numeric" size="7"></label>
+      <label class="small check" title="Minuto:segundo del video donde terminar. Vacío = hasta el final">Hasta <input type="text" id="exTo" placeholder="final" inputmode="numeric" size="7"></label>
+      <label class="small check hidden" id="exReuseRow" title="Ya calibraste este video: salta la ventana de calibración"><input type="checkbox" id="exReuseCal"> Reusar la calibración guardada</label>
+    </div>
+    <p class="muted small ex-note">Para probar, empieza con un tramo corto (por ejemplo de 0:00 a 2:00). La calibración pide puntos cada 4 segundos del tramo, aunque propone los siguientes sola.</p>
+
+    <section class="ex-progress hidden" id="exProgress" aria-live="polite">
+      <ol class="ex-steps" id="exSteps"><li>Calibración</li><li>Extracción</li><li>Carga</li></ol>
+      <div class="ex-bar" id="exBar"><i id="exBarFill"></i></div>
+      <p class="small ex-status"><span id="exStatus"></span> <span class="muted" id="exTime"></span></p>
+      <p class="small ex-summary" id="exSummary"></p>
+      <details><summary class="small muted">Detalle técnico</summary><pre class="ex-log" id="exLog"></pre></details>
+    </section>
+
+    <p class="form-error" id="exError" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn hidden" id="exOpenExisting" title="Este video ya tiene un tracking extraído: ábrelo sin repetir el proceso">Abrir el tracking ya extraído</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="exClose">Cerrar</button>
+      <button type="button" class="btn hidden" id="exCancel">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="exStart" disabled>Calibrar y extraer</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="helpDialog" class="dialog">
   <form method="dialog" class="dialog-inner">
     <h2>Cómo se usa</h2>
@@ -487,6 +545,7 @@
 <script src="app.js"></script>
 <script src="vendor/hyparquet.js"></script>
 <script src="tracking.js"></script>
+<script src="extract.js"></script>
 <script src="playlists.js"></script>
 <script src="sportscode.js"></script>
 </body>
